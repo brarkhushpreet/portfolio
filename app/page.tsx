@@ -7,6 +7,7 @@ import { FootMark, HeroName } from "./components/hero-name";
 import { HeroScene, type HeroSlide } from "./components/hero-scene";
 import { LocalTime } from "./components/local-time";
 import { Motion } from "./components/motion";
+import { ScrollLine } from "./components/scroll-line";
 import { SiteHeader } from "./components/site-header";
 import { Words } from "./components/words";
 import { Work } from "./components/work";
@@ -31,6 +32,7 @@ export default function Home() {
       <SiteHeader />
 
       <main id="top">
+        <ScrollLine />
         <section className="hero wrap" aria-labelledby="hero-name">
           <div className="hero-meta mono" data-intro>
             <span>SDE II at Zyvka HR Tech</span>

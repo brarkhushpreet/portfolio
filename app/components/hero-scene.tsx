@@ -5,57 +5,32 @@
 import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import { Pause, Play } from "lucide-react";
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createSculpture, FLOOR, type Sculpture } from "./particle-sculpture";
+import { createGpuSculpture, gpuSculptureSupported } from "./particle-sculpture-gpu";
 import { useReducedMotion } from "./use-reduced-motion";
 
 export type HeroSlide = { id: string; title: string; src: string; light?: string };
 
-/** Bottom to top. */
-const LAYERS = [{ id: "infrastructure" }, { id: "service" }, { id: "interface" }] as const;
+/** What the hero needs from either sculpture engine. */
+type Engine = Pick<Sculpture, "resize" | "stroke" | "colours" | "burst" | "render" | "dispose">;
 
+/** The plane's pose when it sets off. */
 const REST = { rx: 60, rz: -25 };
-const SLIDE_MS = 4600;
 /** Matches `scroll-margin-top` on anchored sections. */
 const HEADER_OFFSET = 96;
 /** Matches `perspective` on `.stage`. */
-const PERSPECTIVE = 1800;
-const CORNERS = [[0, 0], [100, 0], [100, 100], [0, 100]];
-const PACKETS = [
-  { x: 24, y: 34, duration: 3.4, delay: 0 },
-  { x: 58, y: 62, duration: 4.2, delay: -1.6, down: true },
-  { x: 80, y: 28, duration: 3.8, delay: -2.4 },
-];
-
-/* The ground the stack stands on, measured in cells: a cell is an eighth of the stack's width,
-   so the stack covers x -4..4 and y -2..2. */
-const REACH = 26;
-/** Other parts of the system, standing on the ground around the stack: position, footprint, height. */
-const BLOCKS = [
-  { x: -10, y: -4, w: 2, d: 2, h: 1.3 },
-  { x: 7, y: -7, w: 3, d: 1, h: 0.7 },
-  { x: 10, y: 0, w: 2, d: 2, h: 1.7 },
-  { x: -8, y: 4, w: 2, d: 1, h: 0.9 },
-  { x: -15, y: 1, w: 1, d: 3, h: 0.6 },
-  { x: 1, y: -11, w: 2, d: 2, h: 1.1 },
-  { x: -5, y: -9, w: 1, d: 1, h: 2 },
-  { x: 5, y: 6, w: 2, d: 2, h: 0.8 },
-  { x: 15, y: -6, w: 2, d: 1, h: 1.2 },
-  { x: -14, y: -11, w: 2, d: 2, h: 0.8 },
-  { x: -2, y: 8, w: 1, d: 2, h: 0.5 },
-  { x: 12, y: -14, w: 1, d: 1, h: 1.5 },
-];
-const PULSES = 16;
+const PLANE_PERSPECTIVE = 1800;
+/** The sculpture's own camera (particle-sculpture.ts), which the floor shares. */
+const PERSPECTIVE = 2400;
+/** How far the floor runs, in sculpture units. */
+const REACH = 15;
 
 const clamp = (value: number, low = 0, high = 1) => Math.min(high, Math.max(low, value));
 const mix = (from: number, to: number, amount: number) => from + (to - from) * amount;
 const smooth = (from: number, to: number, value: number) => {
   const amount = clamp((value - from) / (to - from));
   return amount * amount * (3 - 2 * amount);
-};
-/** A repeatable pseudo-random number in 0..1. */
-const noise = (seed: number) => {
-  const value = Math.sin(seed * 127.1 + 311.7) * 43758.5453;
-  return value - Math.floor(value);
 };
 
 /** Reads a CSS colour as `r, g, b` for use in rgba(). */
@@ -68,82 +43,64 @@ function rgb(value: string) {
   return out;
 }
 
-/** The route a block's traffic takes to the stack: along the ground lines, one turn at most. */
-const routeOf = (block: (typeof BLOCKS)[number]) => {
-  const startX = Math.round(block.x + block.w / 2);
-  const startY = Math.round(block.y + block.d / 2);
-  const toX = clamp(startX, -4, 4);
-  const toY = clamp(startY, -2, 2);
-  return [[startX, startY], [toX, startY], [toX, toY]] as Array<[number, number]>;
-};
-
 /**
- * The hero: a product pulled apart into the three layers the work spans,
- * standing in the middle of the system around it. The stack is CSS 3D, so the
- * project screens on its top layer stay sharp; the ground it stands on, the
- * other parts of the system and the traffic between them are drawn on a canvas
- * through the same camera, edge to edge across the first screen.
+ * The hero: `</>` made of tens of thousands of small spheres, standing on a
+ * pedestal in the middle of a floor that runs to the edges of the first
+ * screen. The spheres are drawn with WebGL (particle-sculpture.ts); the floor
+ * is a 2D canvas through the same camera.
  *
- * - The top layer plays through the four projects.
- * - The whole scene leans toward the cursor; the ground lights up under it and
- *   the parts near it rise.
- * - On wide screens, scrolling flattens the top layer and carries it down the
- *   page until it lands exactly on the first project's main image; scrolling
- *   back up reverses it. That pose is a pure function of the scroll position.
+ * - Moving the cursor through the sculpture carries its spheres off like water,
+ *   glowing as they go; they settle home when the stir dies down. A click
+ *   splashes them and sends a ring across the floor.
+ * - At rest the form turns slowly as one piece, a ripple runs over it, and pale
+ *   patches crawl under its skin. Nothing else stirs it but the cursor.
+ * - On wide screens, scrolling pours the spheres into a flat plane showing the
+ *   first project, and that plane travels down the page until it lands exactly
+ *   on the project's main image; scrolling back up reverses it. That pose is a
+ *   pure function of the scroll position.
  *
  * With reduced motion, or when paused, it holds a still pose.
  */
 export function HeroScene({ slides, children }: { slides: HeroSlide[]; children: ReactNode }) {
   const field = useRef<HTMLCanvasElement>(null);
+  const sphereField = useRef<HTMLCanvasElement>(null);
   const scene = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const space = useRef<HTMLDivElement>(null);
-  const link = useRef<HTMLAnchorElement>(null);
-  const locked = useRef(false);
   const beat = useRef(0);
   const reduced = useReducedMotion();
   const [choice, setChoice] = useState<boolean | null>(null);
-  const [active, setActive] = useState<number | null>(null);
-  const [show, setShow] = useState<{ index: number; previous: number | null; snap: boolean }>({ index: 0, previous: null, snap: false });
   const paused = choice ?? reduced;
   const first = slides[0];
 
-  // Slideshow clock. It holds while the plane is travelling, the tab is hidden, or the scene is paused.
-  useEffect(() => {
-    if (paused) return;
-    const timer = window.setInterval(() => {
-      if (document.hidden || locked.current) return;
-      setShow((value) => ({ index: (value.index + 1) % slides.length, previous: value.index, snap: false }));
-    }, SLIDE_MS);
-    return () => window.clearInterval(timer);
-  }, [paused, slides.length]);
-
-  // Each change of project sends a ring out across the ground.
-  useEffect(() => {
-    if (show.previous !== null && !show.snap) beat.current = performance.now();
-  }, [show]);
-
   useEffect(() => {
     const canvas = field.current;
+    const dots = sphereField.current;
     const root = scene.current;
     const frameBox = stage.current;
     const object = space.current;
     const context = canvas?.getContext("2d");
-    if (!canvas || !root || !frameBox || !object || !context) return;
+    if (!canvas || !dots || !root || !frameBox || !object || !context) return;
 
     gsap.registerPlugin(ScrollTrigger);
     const html = document.documentElement;
     const hero = canvas.parentElement ?? canvas;
     const wide = window.matchMedia("(min-width: 1021px)");
-    const properties = ["--rx", "--rz", "--spread", "--tx", "--ty", "--s", "--amb", "--veil", "--pr", "--bw"];
-    const routes = BLOCKS.map(routeOf);
-    const pulses = Array.from({ length: PULSES }, (_, index) => ({
-      along: index % 2,
-      line: Math.round((noise(index + 1) * 2 - 1) * REACH * 0.8),
-      at: (noise(index + 40) * 2 - 1) * REACH,
-      speed: (4 + noise(index + 80) * 7) * (noise(index + 120) > 0.5 ? 1 : -1),
-    }));
-    const raised = BLOCKS.map(() => 0);
+    const properties = ["--rx", "--rz", "--tx", "--ty", "--s", "--amb", "--veil", "--pr", "--bw", "--reveal"];
+    // Called once the form is built (it is built in slices, so the opening never stalls).
+    let whenReady = () => {};
+    // The GPU engine where the browser can run it, the CPU engine otherwise (or with ?sim=cpu).
+    // A canvas keeps its first kind of context for life, so the choice is made once per canvas.
+    const small = window.innerWidth < 720;
+    if (!dots.dataset.sim) {
+      const forced = new URLSearchParams(window.location.search).get("sim");
+      dots.dataset.sim = forced !== "cpu" && gpuSculptureSupported() ? "gpu" : "cpu";
+    }
+    const sculpture: Engine | null = dots.dataset.sim === "gpu"
+      ? createGpuSculpture(dots, small ? 128 : 352, () => whenReady())
+      : createSculpture(dots, small ? 20000 : 50000, () => whenReady());
+    // Without WebGL there is no sculpture: show the plane instead.
+    if (!sculpture) root.classList.add("is-plain");
     let landing: HTMLElement | null = null;
     let frame = 0;
     let inView = true;
@@ -160,6 +117,7 @@ export function HeroScene({ slides, children }: { slides: HeroSlide[]; children:
     let mouseY = 0;
     let mouseIn = 0;
     let mouseOn = false;
+    let lastMove = 0;
     let width = 0;
     let height = 0;
     let ratio = 1;
@@ -168,6 +126,8 @@ export function HeroScene({ slides, children }: { slides: HeroSlide[]; children:
     const readColours = () => {
       const style = window.getComputedStyle(html);
       colour = { fg: rgb(style.getPropertyValue("--fg")), accent: rgb(style.getPropertyValue("--accent")), bg: rgb(style.getPropertyValue("--bg")) };
+      const unit = (value: string) => value.split(",").map((part) => Number.parseFloat(part) / 255);
+      sculpture?.colours({ fg: unit(colour.fg), accent: unit(colour.accent), bg: unit(colour.bg), light: html.dataset.theme === "light" });
     };
     const resize = () => {
       ratio = Math.min(2, window.devicePixelRatio || 1);
@@ -175,6 +135,7 @@ export function HeroScene({ slides, children }: { slides: HeroSlide[]; children:
       height = canvas.clientHeight;
       canvas.width = Math.round(width * ratio);
       canvas.height = Math.round(height * ratio);
+      sculpture?.resize(width, height, ratio);
     };
     const findLanding = () => {
       if (!wide.matches) return null;
@@ -182,126 +143,65 @@ export function HeroScene({ slides, children }: { slides: HeroSlide[]; children:
       return landing;
     };
 
-    /**
-     * The ground and everything on it, seen through the stack's own camera:
-     * the same tilt, turn and perspective the CSS applies to the stack.
-     */
-    const drawWorld = (tilt: number, turn: number, grown: number, fade: number, advance: number) => {
+    /** Where the sculpture stands on the canvas, and how big a unit is. */
+    const place = () => {
+      const canvasRect = canvas.getBoundingClientRect();
+      const sceneRect = root.getBoundingClientRect();
+      const unit = Math.min(window.innerHeight * 0.165, window.innerWidth * (window.innerWidth < 720 ? 0.17 : 0.125));
+      return {
+        unit,
+        centreX: sceneRect.left + sceneRect.width / 2 - canvasRect.left,
+        centreY: sceneRect.top + sceneRect.height * 0.5 - canvasRect.top + unit * 0.12,
+      };
+    };
+
+    /** The floor, the pedestal and the light on them, through the sculpture's camera. */
+    const drawFloor = (yaw: number, pitch: number, fade: number) => {
       context.setTransform(ratio, 0, 0, ratio, 0, 0);
       context.clearRect(0, 0, width, height);
       if (fade <= 0.002 || width === 0) return;
-
-      const canvasRect = canvas.getBoundingClientRect();
-      const stageRect = frameBox.getBoundingClientRect();
-      const plane = object.offsetWidth;
-      const cell = plane / 8;
-      const originX = stageRect.left - canvasRect.left + object.offsetLeft + plane / 2;
-      const originY = stageRect.top - canvasRect.top + object.offsetTop + plane / 4;
-      const sinX = Math.sin((tilt * Math.PI) / 180);
-      const cosX = Math.cos((tilt * Math.PI) / 180);
-      const sinZ = Math.sin((turn * Math.PI) / 180);
-      const cosZ = Math.cos((turn * Math.PI) / 180);
-      // Just under the bottom layer.
-      const floor = -cell * 0.5;
-
-      /** Ground coordinates (cells, with a height in pixels) to canvas pixels. Null when behind the camera. */
-      const project = (x: number, y: number, z = floor): [number, number] | null => {
-        const px = x * cell;
-        const py = y * cell;
-        const x1 = px * cosZ - py * sinZ;
-        const y1 = px * sinZ + py * cosZ;
-        const y2 = y1 * cosX - z * sinX;
-        const z2 = y1 * sinX + z * cosX;
-        const depth = PERSPECTIVE - z2;
-        if (depth < PERSPECTIVE * 0.16) return null;
-        const scale = PERSPECTIVE / depth;
-        return [originX + x1 * scale, originY + y2 * scale];
+      const { unit, centreX, centreY } = place();
+      const cy = Math.cos(yaw);
+      const sy = Math.sin(yaw);
+      const cp = Math.cos(pitch);
+      const sp = Math.sin(pitch);
+      const project = (x: number, z: number): [number, number] | null => {
+        const x1 = x * cy + z * sy;
+        const z1 = -x * sy + z * cy;
+        const y2 = FLOOR * cp - z1 * sp;
+        const z2 = FLOOR * sp + z1 * cp;
+        const depth = PERSPECTIVE - z2 * unit;
+        if (depth < PERSPECTIVE * 0.2) return null;
+        const k = PERSPECTIVE / depth;
+        return [centreX + x1 * unit * k, centreY - y2 * unit * k];
       };
-      /** A straight run on the ground, clipped where it would pass behind the camera. */
-      const segment = (ax: number, ay: number, bx: number, by: number) => {
-        let from = project(ax, ay);
-        let to = project(bx, by);
+      /** A straight run on the floor, clipped where it would pass behind the camera. */
+      const segment = (ax: number, az: number, bx: number, bz: number) => {
+        let from = project(ax, az);
+        let to = project(bx, bz);
         if (!from && !to) return;
         if (!from || !to) {
-          // Walk the hidden end back until it shows.
           let low = 0;
           let high = 1;
           for (let step = 0; step < 12; step += 1) {
             const middle = (low + high) / 2;
-            const point = from ? project(mix(ax, bx, middle), mix(ay, by, middle)) : project(mix(bx, ax, middle), mix(by, ay, middle));
+            const point = from ? project(mix(ax, bx, middle), mix(az, bz, middle)) : project(mix(bx, ax, middle), mix(bz, az, middle));
             if (point) low = middle;
             else high = middle;
           }
-          if (from) to = project(mix(ax, bx, low), mix(ay, by, low));
-          else from = project(mix(bx, ax, low), mix(by, ay, low));
+          if (from) to = project(mix(ax, bx, low), mix(az, bz, low));
+          else from = project(mix(bx, ax, low), mix(bz, az, low));
           if (!from || !to) return;
         }
         context.moveTo(from[0], from[1]);
         context.lineTo(to[0], to[1]);
       };
-
-      // Where the cursor meets the ground.
-      let cursorX = 1e4;
-      let cursorY = 1e4;
-      const sx = mouseX - originX;
-      const sy = mouseY - originY;
-      const bottom = PERSPECTIVE * cosX + sy * sinX;
-      if (bottom > 1) {
-        const y1 = (sy * PERSPECTIVE - sy * floor * cosX + PERSPECTIVE * floor * sinX) / bottom;
-        const x1 = (sx * (PERSPECTIVE - y1 * sinX - floor * cosX)) / PERSPECTIVE;
-        cursorX = (x1 * cosZ + y1 * sinZ) / cell;
-        cursorY = (-x1 * sinZ + y1 * cosZ) / cell;
-      }
-
-      const reach = REACH * (0.35 + 0.65 * grown);
-      const far = (x: number, y: number) => 1 - smooth(reach * 0.45, reach, Math.hypot(x, y));
-
-      // The ground: a lattice out to the edges of the screen.
-      context.lineWidth = 1;
-      context.beginPath();
-      for (let line = -REACH; line <= REACH; line += 1) {
-        const span = Math.sqrt(Math.max(0, reach * reach - line * line));
-        if (span <= 0) continue;
-        segment(-span, line, span, line);
-        segment(line, -span, line, span);
-      }
-      context.strokeStyle = `rgba(${colour.fg}, 0.16)`;
-      context.stroke();
-
-      // Lit under the cursor.
-      context.globalCompositeOperation = "source-atop";
-      if (mouseIn > 0.01) {
-        const spot = context.createRadialGradient(mouseX, mouseY, 0, mouseX, mouseY, plane * 0.6);
-        spot.addColorStop(0, `rgba(${colour.fg}, ${0.85 * mouseIn})`);
-        spot.addColorStop(1, `rgba(${colour.fg}, 0)`);
-        context.fillStyle = spot;
-        context.fillRect(0, 0, width, height);
-      }
-      // Warm where the stack stands.
-      const warm = context.createRadialGradient(originX, originY, 0, originX, originY, plane * 0.95);
-      warm.addColorStop(0, `rgba(${colour.accent}, 0.8)`);
-      warm.addColorStop(1, `rgba(${colour.accent}, 0)`);
-      context.fillStyle = warm;
-      context.fillRect(0, 0, width, height);
-
-      // The lattice thins out toward its rim instead of ending.
-      context.globalCompositeOperation = "destination-in";
-      const rim = context.createRadialGradient(originX, originY, plane * 0.5, originX, originY, Math.max(width, height) * 0.78);
-      rim.addColorStop(0, `rgba(0, 0, 0, ${fade})`);
-      rim.addColorStop(1, "rgba(0, 0, 0, 0)");
-      context.fillStyle = rim;
-      context.fillRect(0, 0, width, height);
-      context.globalCompositeOperation = "source-over";
-
-      // Rings spreading from under the stack: a slow heartbeat, and a stronger one when the project changes.
-      const ring = (age: number, life: number, strength: number) => {
-        if (age < 0 || age > life || strength <= 0) return;
-        const radius = 2 + (age / life) * reach * 0.8;
+      const circle = (r: number) => {
         context.beginPath();
         let drawing = false;
-        for (let step = 0; step <= 72; step += 1) {
-          const angle = (step / 72) * Math.PI * 2;
-          const point = project(Math.cos(angle) * radius, Math.sin(angle) * radius * 0.62);
+        for (let step = 0; step <= 96; step += 1) {
+          const angle = (step / 96) * Math.PI * 2;
+          const point = project(Math.cos(angle) * r, Math.sin(angle) * r);
           if (!point) {
             drawing = false;
             continue;
@@ -310,120 +210,111 @@ export function HeroScene({ slides, children }: { slides: HeroSlide[]; children:
           else context.moveTo(point[0], point[1]);
           drawing = true;
         }
-        context.strokeStyle = `rgba(${colour.accent}, ${(strength * (1 - age / life) ** 1.6 * fade).toFixed(3)})`;
-        context.stroke();
       };
-      ring(clock % 5, 5, 0.5);
-      ring((clock + 2.5) % 5, 5, 0.5);
-      context.lineWidth = 1.5;
-      ring((performance.now() - beat.current) / 1000, 2.6, beat.current ? 1 : 0);
+      const base = project(0, 0) ?? [centreX, centreY];
+
+      // The floor: a lattice out to the edges of the screen.
       context.lineWidth = 1;
-
-      // Traffic running along the ground lines.
-      for (const pulse of pulses) {
-        pulse.at += pulse.speed * advance;
-        if (pulse.at > REACH) pulse.at = -REACH;
-        if (pulse.at < -REACH) pulse.at = REACH;
-        const tail = Math.sign(pulse.speed) * -2.4;
-        const headX = pulse.along ? pulse.line : pulse.at;
-        const headY = pulse.along ? pulse.at : pulse.line;
-        const head = project(headX, headY);
-        const end = project(pulse.along ? pulse.line : pulse.at + tail, pulse.along ? pulse.at + tail : pulse.line);
-        const strength = far(headX, headY) * fade;
-        if (!head || !end || strength < 0.02) continue;
-        const trail = context.createLinearGradient(end[0], end[1], head[0], head[1]);
-        trail.addColorStop(0, `rgba(${colour.fg}, 0)`);
-        trail.addColorStop(1, `rgba(${colour.fg}, ${(0.75 * strength).toFixed(3)})`);
-        context.beginPath();
-        context.moveTo(end[0], end[1]);
-        context.lineTo(head[0], head[1]);
-        context.strokeStyle = trail;
-        context.stroke();
+      context.beginPath();
+      for (let line = -REACH; line <= REACH; line += 0.75) {
+        const span = Math.sqrt(Math.max(0, REACH * REACH - line * line));
+        segment(-span, line, span, line);
+        segment(line, -span, line, span);
       }
+      context.strokeStyle = `rgba(${colour.fg}, 0.13)`;
+      context.stroke();
 
-      // The rest of the system: blocks standing on the ground, wired to the stack.
-      BLOCKS.forEach((block, index) => {
-        const centreX = block.x + block.w / 2;
-        const centreY = block.y + block.d / 2;
-        const seen = far(centreX, centreY) * fade * smooth(0.25 + index * 0.04, 0.7 + index * 0.02, grown);
-        if (seen < 0.02) return;
-        const close = mouseIn * (1 - smooth(1.5, 7, Math.hypot(cursorX - centreX, cursorY - centreY)));
-        raised[index] += (close - raised[index]) * (advance ? Math.min(1, advance * 6) : 1);
-        const lift = raised[index];
-        const tall = block.h * cell * 1.15 * (1 + 0.06 * Math.sin(clock * 0.8 + index * 1.7)) * (1 + lift * 0.75) * smooth(0, 1, grown);
+      // Lit under the cursor, and warm under the sculpture.
+      context.globalCompositeOperation = "source-atop";
+      if (mouseIn > 0.01) {
+        const spot = context.createRadialGradient(mouseX, mouseY, 0, mouseX, mouseY, unit * 3);
+        spot.addColorStop(0, `rgba(${colour.fg}, ${0.75 * mouseIn})`);
+        spot.addColorStop(1, `rgba(${colour.fg}, 0)`);
+        context.fillStyle = spot;
+        context.fillRect(0, 0, width, height);
+      }
+      const warm = context.createRadialGradient(base[0], base[1], 0, base[0], base[1], unit * 4.5);
+      warm.addColorStop(0, `rgba(${colour.accent}, 0.75)`);
+      warm.addColorStop(1, `rgba(${colour.accent}, 0)`);
+      context.fillStyle = warm;
+      context.fillRect(0, 0, width, height);
 
-        // Its line to the stack, and what is travelling on it.
-        const route = routes[index];
-        context.beginPath();
-        segment(route[0][0], route[0][1], route[1][0], route[1][1]);
-        segment(route[1][0], route[1][1], route[2][0], route[2][1]);
-        context.setLineDash([3, 5]);
-        context.strokeStyle = `rgba(${colour.fg}, ${((0.3 + lift * 0.4) * seen).toFixed(3)})`;
+      // Thinning out toward the rim instead of ending.
+      context.globalCompositeOperation = "destination-in";
+      const rim = context.createRadialGradient(base[0], base[1], unit * 2, base[0], base[1], Math.max(width, height) * 0.75);
+      rim.addColorStop(0, `rgba(0, 0, 0, ${fade})`);
+      rim.addColorStop(1, "rgba(0, 0, 0, 0)");
+      context.fillStyle = rim;
+      context.fillRect(0, 0, width, height);
+      context.globalCompositeOperation = "source-over";
+
+      // The pedestal: a disc with a lit edge, and a wider ring around it.
+      circle(2.2);
+      context.fillStyle = `rgba(${colour.bg}, ${(0.78 * fade).toFixed(3)})`;
+      context.fill();
+      context.fillStyle = `rgba(${colour.fg}, ${(0.035 * fade).toFixed(3)})`;
+      context.fill();
+      context.strokeStyle = `rgba(${colour.fg}, ${(0.42 * fade).toFixed(3)})`;
+      context.stroke();
+      circle(1.55);
+      context.strokeStyle = `rgba(${colour.fg}, ${(0.16 * fade).toFixed(3)})`;
+      context.stroke();
+      circle(3.3);
+      context.setLineDash([2, 6]);
+      context.strokeStyle = `rgba(${colour.fg}, ${(0.28 * fade).toFixed(3)})`;
+      context.stroke();
+      context.setLineDash([]);
+
+      // A ring that spreads from the pedestal each time the form changes.
+      const age = (performance.now() - beat.current) / 1000;
+      if (beat.current && age < 2.6) {
+        circle(2.2 + (age / 2.6) * REACH * 0.6);
+        context.lineWidth = 1.5;
+        context.strokeStyle = `rgba(${colour.accent}, ${((1 - age / 2.6) ** 1.6 * fade).toFixed(3)})`;
         context.stroke();
-        context.setLineDash([]);
-        const legA = Math.abs(route[1][0] - route[0][0]);
-        const legB = Math.abs(route[2][1] - route[1][1]);
-        const total = legA + legB;
-        if (total > 0) {
-          const cycle = (clock * (0.16 + noise(index + 7) * 0.12) + noise(index + 3)) % 1;
-          const travelled = (index % 3 === 0 ? 1 - cycle : cycle) * total;
-          const onA = travelled <= legA;
-          const dotX = onA ? mix(route[0][0], route[1][0], legA ? travelled / legA : 0) : route[1][0];
-          const dotY = onA ? route[0][1] : mix(route[1][1], route[2][1], legB ? (travelled - legA) / legB : 0);
-          const dot = project(dotX, dotY);
-          if (dot) {
-            context.beginPath();
-            context.arc(dot[0], dot[1], Math.max(1.6, plane * 0.0055), 0, Math.PI * 2);
-            context.fillStyle = `rgba(${colour.accent}, ${seen.toFixed(3)})`;
-            context.fill();
-          }
-        }
-
-        // The block itself: a wire box, its faces filled with the page colour so the ground does not show through.
-        const corners = [[block.x, block.y], [block.x + block.w, block.y], [block.x + block.w, block.y + block.d], [block.x, block.y + block.d]];
-        const base = corners.map(([x, y]) => project(x, y));
-        const top = corners.map(([x, y]) => project(x, y, floor + tall));
-        if (base.some((point) => !point) || top.some((point) => !point)) return;
-        const low = base as Array<[number, number]>;
-        const high = top as Array<[number, number]>;
-        context.strokeStyle = `rgba(${colour.fg}, ${((0.42 + lift * 0.5) * seen).toFixed(3)})`;
-        context.fillStyle = `rgba(${colour.bg}, ${(0.86 * seen).toFixed(3)})`;
-        for (let side = 0; side < 4; side += 1) {
-          const next = (side + 1) % 4;
-          context.beginPath();
-          context.moveTo(low[side][0], low[side][1]);
-          context.lineTo(low[next][0], low[next][1]);
-          context.lineTo(high[next][0], high[next][1]);
-          context.lineTo(high[side][0], high[side][1]);
-          context.closePath();
-          context.fill();
-          context.stroke();
-        }
-        context.beginPath();
-        high.forEach((point, corner) => (corner ? context.lineTo(point[0], point[1]) : context.moveTo(point[0], point[1])));
-        context.closePath();
-        context.fillStyle = `rgba(${colour.bg}, ${(0.92 * seen).toFixed(3)})`;
-        context.fill();
-        context.fillStyle = `rgba(${lift > 0.02 ? colour.accent : colour.fg}, ${((0.07 + lift * 0.5) * seen).toFixed(3)})`;
-        context.fill();
-        context.stroke();
-      });
+        context.lineWidth = 1;
+      }
     };
 
-    /** Writes the pose and draws the ground. `advance` moves the time-based parts forward. */
+    /** The corners of the travelling plane on the canvas, through the plane's own (CSS) camera. */
+    const planeQuad = (tilt: number, turn: number, shiftX: number, shiftY: number, scale: number) => {
+      const canvasRect = canvas.getBoundingClientRect();
+      const stageRect = frameBox.getBoundingClientRect();
+      const plane = object.offsetWidth;
+      const originX = stageRect.left - canvasRect.left + object.offsetLeft + plane / 2 + shiftX;
+      const originY = stageRect.top - canvasRect.top + object.offsetTop + plane / 4 + shiftY;
+      const sinX = Math.sin((tilt * Math.PI) / 180);
+      const cosX = Math.cos((tilt * Math.PI) / 180);
+      const sinZ = Math.sin((turn * Math.PI) / 180);
+      const cosZ = Math.cos((turn * Math.PI) / 180);
+      const out: number[] = [];
+      for (const [x, y] of [[-0.5, -0.25], [0.5, -0.25], [0.5, 0.25], [-0.5, 0.25]]) {
+        const px = x * plane * scale;
+        const py = y * plane * scale;
+        const x1 = px * cosZ - py * sinZ;
+        const y1 = px * sinZ + py * cosZ;
+        const k = PLANE_PERSPECTIVE / (PLANE_PERSPECTIVE - y1 * sinX);
+        out.push(originX + x1 * k, originY + y1 * cosX * k);
+      }
+      return out;
+    };
+
+    /** Writes the pose and draws. `advance` moves the time-based parts forward. */
     const render = (advance: boolean) => {
       const now = performance.now();
       let delta = 0;
+      let elapsed = 0;
       if (advance) {
-        delta = Math.min(0.1, (now - last) / 1000);
+        elapsed = Math.min(1, (now - last) / 1000);
+        delta = Math.min(0.1, elapsed);
         last = now;
         const ease = (rate: number) => 1 - Math.exp(-delta * rate);
-        open += ((html.classList.contains("is-ready") ? 1 : 0) - open) * ease(2.2);
-        leanX += (pointerX - leanX) * ease(3.4);
-        leanY += (pointerY - leanY) * ease(3.4);
+        open += ((html.classList.contains("is-ready") ? 1 : 0) - open) * ease(1.8);
+        leanX += (pointerX - leanX) * ease(2.6);
+        leanY += (pointerY - leanY) * ease(2.6);
         mouseIn += ((mouseOn ? 1 : 0) - mouseIn) * ease(4);
         // Held during a theme switch: the old theme is a still image, and a moving scene would break along its edge.
-        if (html.dataset.vt !== undefined) delta = 0;
+        if (html.dataset.vt !== undefined) delta = elapsed = 0;
         clock += delta;
       }
 
@@ -475,15 +366,18 @@ export function HeroScene({ slides, children }: { slides: HeroSlide[]; children:
         corner = mix(corner, (Number.parseFloat(window.getComputedStyle(target).borderTopLeftRadius) || 0) / endScale, go);
       }
 
-      const turn = REST.rz * (1 - flat) + (leanX * 12 + Math.sin(clock * 0.45) * 1.8 - (1 - open) * 38) * calm + drift * 16;
-      const tilt = REST.rx * (1 - flat) + (-leanY * 5 + Math.cos(clock * 0.38) * 0.9) * calm - drift * 5;
+      const turn = REST.rz * (1 - flat) + leanX * 10 * calm;
+      const tilt = REST.rx * (1 - flat) - leanY * 4 * calm;
+      // The spheres pour into the plane first; the plane shows as they go out.
+      const gather = target ? smooth(0.0, 0.15, progress) : 0;
+      const reveal = sculpture ? (target ? smooth(0.1, 0.19, progress) : 0) : 1;
       root.style.setProperty("--rz", `${turn.toFixed(3)}deg`);
       root.style.setProperty("--rx", `${tilt.toFixed(3)}deg`);
-      root.style.setProperty("--spread", (open * (1 - smooth(0.02, 0.6, progress)) * (1 + drift * 0.85)).toFixed(4));
       root.style.setProperty("--tx", `${shiftX.toFixed(2)}px`);
       root.style.setProperty("--ty", `${shiftY.toFixed(2)}px`);
       root.style.setProperty("--s", scale.toFixed(5));
       root.style.setProperty("--amb", (ambient * open).toFixed(3));
+      root.style.setProperty("--reveal", reveal.toFixed(3));
       // The plane passes behind the section's type on the way down: hold it back while it does, then bring it up as it lands.
       root.style.setProperty("--veil", (0.5 * smooth(0.2, 0.42, progress) * (1 - smooth(0.84, 1, progress))).toFixed(3));
       root.style.setProperty("--pr", `${corner.toFixed(2)}px`);
@@ -495,15 +389,27 @@ export function HeroScene({ slides, children }: { slides: HeroSlide[]; children:
       root.classList.toggle("is-landed", landed);
       target?.classList.toggle("is-landing", flying && !landed);
 
-      // Drawn once a frame, from the loop: scroll only moves the stack.
-      if (inView && advance) drawWorld(tilt, turn, open, open * (1 - smooth(0, 0.3, progress)) * (1 - drift * 0.7), delta);
-
-      if (flying !== locked.current) {
-        locked.current = flying;
-        if (flying) {
-          setActive(null);
-          // The plane must be showing the first project before it flattens.
-          setShow((value) => (value.index === 0 ? value : { index: 0, previous: null, snap: true }));
+      // Drawn once a frame, from the loop.
+      if (inView && advance) {
+        const pitch = 0.2 + leanY * 0.06;
+        drawFloor(leanX * 0.25, pitch, open * (1 - smooth(0, 0.3, progress)) * (1 - drift * 0.7));
+        if (sculpture) {
+          const spot = place();
+          sculpture.render({
+            ...spot,
+            // A slow turn of the whole form, and a lean toward the cursor; nothing else moves on its own.
+            yaw: Math.sin(clock * 0.2) * 0.55 + leanX * 0.3 - (1 - open) * 1.6,
+            pitch,
+            delta,
+            elapsed,
+            scatter: Math.max(1 - open, smooth(0.1, 0.9, drift)),
+            gather,
+            vanish: target ? smooth(0.11, 0.2, progress) : 0,
+            quad: gather > 0 ? planeQuad(tilt, turn, shiftX, shiftY, scale) : null,
+            pointerX: mouseX,
+            pointerY: mouseY,
+            pointerIn: mouseIn,
+          });
         }
       }
     };
@@ -513,7 +419,6 @@ export function HeroScene({ slides, children }: { slides: HeroSlide[]; children:
       properties.forEach((name) => root.style.removeProperty(name));
       frameBox.style.removeProperty("perspective-origin");
       root.classList.remove("is-flying", "is-landed");
-      locked.current = false;
     };
 
     readColours();
@@ -525,9 +430,14 @@ export function HeroScene({ slides, children }: { slides: HeroSlide[]; children:
       const still = () => {
         readColours();
         resize();
-        drawWorld(REST.rx, REST.rz, 1, 1, 0);
+        drawFloor(0, 0.2, 1);
+        sculpture?.render({
+          ...place(), yaw: 0.32, pitch: 0.2, delta: 0, elapsed: 0, scatter: 0, gather: 0, vanish: 0, quad: null,
+          pointerX: 0, pointerY: 0, pointerIn: 0,
+        });
       };
       still();
+      whenReady = still;
       const themeWatch = new MutationObserver(still);
       themeWatch.observe(html, { attributes: true, attributeFilter: ["data-theme"] });
       const sized = new ResizeObserver(still);
@@ -535,6 +445,8 @@ export function HeroScene({ slides, children }: { slides: HeroSlide[]; children:
       return () => {
         themeWatch.disconnect();
         sized.disconnect();
+        sculpture?.dispose();
+        root.classList.remove("is-plain");
       };
     }
 
@@ -546,16 +458,35 @@ export function HeroScene({ slides, children }: { slides: HeroSlide[]; children:
       frame = window.requestAnimationFrame(loop);
     };
     const run = () => { if (!frame && shouldRun()) frame = window.requestAnimationFrame(loop); };
+    whenReady = run;
     const move = (event: PointerEvent) => {
-      if (event.pointerType !== "mouse") return;
-      pointerX = (event.clientX / window.innerWidth) * 2 - 1;
-      pointerY = (event.clientY / window.innerHeight) * 2 - 1;
       const rect = canvas.getBoundingClientRect();
-      mouseX = event.clientX - rect.left;
-      mouseY = event.clientY - rect.top;
-      mouseOn = mouseY >= 0 && mouseY <= rect.height;
+      const x = event.clientX - rect.left;
+      const y = event.clientY - rect.top;
+      const now = performance.now();
+      // The cursor's path stirs the spheres it passes through.
+      if (mouseOn && now - lastMove < 120) sculpture?.stroke(mouseX, mouseY, x, y, Math.max(8, now - lastMove) / 1000);
+      lastMove = now;
+      mouseX = x;
+      mouseY = y;
+      mouseOn = y >= 0 && y <= rect.height;
+      if (event.pointerType === "mouse") {
+        pointerX = (event.clientX / window.innerWidth) * 2 - 1;
+        pointerY = (event.clientY / window.innerHeight) * 2 - 1;
+      }
     };
     const leave = () => { mouseOn = false; };
+    // A click or tap away from the controls splashes the spheres around it and sends a ring across the floor.
+    const press = (event: PointerEvent) => {
+      if (!sculpture || !(event.target instanceof Element) || event.target.closest("a, button, input, textarea")) return;
+      const rect = canvas.getBoundingClientRect();
+      const x = event.clientX - rect.left;
+      const y = event.clientY - rect.top;
+      if (y < 0 || y > rect.height) return;
+      sculpture.burst(x, y);
+      beat.current = performance.now();
+      run();
+    };
     // Scroll positions arrive here in the same frame they are applied, so the travelling plane never trails the page.
     const onScroll = () => {
       render(false);
@@ -578,6 +509,7 @@ export function HeroScene({ slides, children }: { slides: HeroSlide[]; children:
     window.addEventListener("scroll", onScroll, { passive: true });
     window.addEventListener("resize", onScroll);
     window.addEventListener("pointermove", move, { passive: true });
+    window.addEventListener("pointerdown", press, { passive: true });
     html.addEventListener("pointerleave", leave);
     document.addEventListener("visibilitychange", run);
     render(false);
@@ -591,84 +523,42 @@ export function HeroScene({ slides, children }: { slides: HeroSlide[]; children:
       window.removeEventListener("scroll", onScroll);
       window.removeEventListener("resize", onScroll);
       window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerdown", press);
       html.removeEventListener("pointerleave", leave);
       document.removeEventListener("visibilitychange", run);
       window.cancelAnimationFrame(frame);
       release();
+      sculpture?.dispose();
+      root.classList.remove("is-plain");
     };
   }, [paused, first.id]);
-
-  const current = slides[show.index];
 
   return (
     <>
       <canvas className="hero-field" ref={field} aria-hidden="true" />
+      {/* The sculpture (particle-sculpture.ts): over the floor, under the plane that leaves on scroll. */}
+      <canvas className="hero-spheres" ref={sphereField} aria-hidden="true" />
       {children}
       <div className={`scene${paused ? " is-paused" : ""}`} ref={scene}>
-        <div className="stage" ref={stage} role="img" aria-label="A product pulled apart into three layers: interface, service and infrastructure. The interface layer shows screens from the four projects.">
+        <div className="stage" ref={stage} role="img" aria-label="A </> code symbol made of tens of thousands of small spheres, standing on a pedestal. Moving the cursor through it carries the spheres off like water.">
           <div className="stage-space" ref={space}>
-            <span className="ground" />
-            {LAYERS.map((layer, index) => (
-              <div
-                key={layer.id}
-                className={`layer layer--${layer.id}${active === index ? " is-active" : ""}${active !== null && active !== index ? " is-dim" : ""}`}
-                style={{ "--i": index } as CSSProperties}
-                onPointerEnter={() => { if (!locked.current) setActive(index); }}
-                onPointerLeave={() => setActive(null)}
-                onClick={layer.id === "interface" ? () => link.current?.click() : undefined}
-              >
-                {layer.id === "interface" ? (
-                  <div className={`layer-body deck${show.snap ? " is-snapped" : ""}`}>
-                    <span className="glow" />
-                    <span className="slab" />
-                    <span className="slab" />
-                    <span className="slab" />
-                    {slides.map((slide, slideIndex) => (
-                      <div className={`slide${slideIndex === show.index ? " is-current" : ""}${slideIndex === show.previous ? " is-leaving" : ""}`} key={slide.id}>
-                        <img className={slide.light ? "only-dark" : undefined} src={slide.src} alt="" width={1264} height={632} decoding="async" draggable={false} />
-                        {slide.light ? <img className="only-light" src={slide.light} alt="" width={1264} height={632} decoding="async" draggable={false} /> : null}
-                      </div>
-                    ))}
-                  </div>
-                ) : null}
-                {layer.id === "service" ? (
-                  <div className="layer-body">
-                    <svg viewBox="0 0 400 200" preserveAspectRatio="none" aria-hidden="true">
-                      <path className="grid" d="M40 0V200M80 0V200M120 0V200M160 0V200M200 0V200M240 0V200M280 0V200M320 0V200M360 0V200M0 40H400M0 80H400M0 120H400M0 160H400" />
-                      <path className="route" d="M70 60H170V130H250M250 130H330V70M170 60H250V40" />
-                      <rect x="46" y="44" width="48" height="32" rx="6" />
-                      <rect x="146" y="114" width="48" height="32" rx="6" />
-                      <rect x="226" y="24" width="48" height="32" rx="6" />
-                      <rect x="306" y="54" width="48" height="32" rx="6" />
-                      <rect x="226" y="114" width="48" height="32" rx="6" />
-                    </svg>
-                  </div>
-                ) : null}
-                {layer.id === "infrastructure" ? (
-                  <div className="layer-body">
-                    <svg viewBox="0 0 400 200" preserveAspectRatio="none" aria-hidden="true">
-                      <rect x="60" y="52" width="72" height="96" rx="8" />
-                      <path d="M60 84H132M60 116H132" />
-                      <rect x="268" y="52" width="72" height="96" rx="8" />
-                      <path d="M268 84H340M268 116H340" />
-                      <circle cx="200" cy="100" r="10" />
-                    </svg>
-                  </div>
-                ) : null}
+            {/* The plane the spheres pour into on scroll, showing the first project, which it lands on. */}
+            <div className="layer layer--interface">
+              <div className="layer-body deck">
+                <span className="glow" />
+                <span className="slab" />
+                <span className="slab" />
+                <span className="slab" />
+                <div className="slide is-current">
+                  <img className={first.light ? "only-dark" : undefined} src={first.src} alt="" width={1264} height={632} decoding="async" draggable={false} />
+                  {first.light ? <img className="only-light" src={first.light} alt="" width={1264} height={632} decoding="async" draggable={false} /> : null}
+                </div>
               </div>
-            ))}
-            {CORNERS.map(([x, y]) => <span className="wire" key={`${x}-${y}`} style={{ left: `${x}%`, top: `${y}%` }} />)}
-            {PACKETS.map((packet) => (
-              <span
-                className="packet"
-                key={`${packet.x}-${packet.y}`}
-                style={{ left: `${packet.x}%`, top: `${packet.y}%`, animationDuration: `${packet.duration}s`, animationDelay: `${packet.delay}s`, animationDirection: packet.down ? "reverse" : "normal" }}
-              />
-            ))}
+            </div>
           </div>
         </div>
         <div className="stage-ui">
-          <a className="sr-only" ref={link} href={`#project-${current.id}`}>{current.title}: view project</a>
+          <a className="sr-only" href={`#project-${first.id}`}>{first.title}: view project</a>
           <button className="scene-toggle" type="button" onClick={() => setChoice(!paused)} aria-label={paused ? "Play the animation" : "Pause the animation"}>
             {paused ? <Play size={13} aria-hidden="true" /> : <Pause size={13} aria-hidden="true" />}
           </button>

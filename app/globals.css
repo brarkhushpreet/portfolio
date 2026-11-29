@@ -352,7 +352,7 @@ html.js.is-ready .curtain { transform: translateY(-101%); visibility: hidden; }
 
 /* The ground fills the whole first screen, edge to edge, behind everything in the hero. */
 .hero { position: relative; isolation: isolate; }
-.hero-field {
+.hero-field, .hero-spheres {
   position: absolute;
   top: 0;
   left: calc(50% - 50vw);
@@ -360,12 +360,13 @@ html.js.is-ready .curtain { transform: translateY(-101%); visibility: hidden; }
   width: 100vw;
   height: 100%;
   pointer-events: none;
-  opacity: 0;
-  transition: opacity 1.6s var(--ease) 0.2s;
   -webkit-mask-image: linear-gradient(to bottom, transparent, #000 16%, #000 88%, transparent);
   mask-image: linear-gradient(to bottom, transparent, #000 16%, #000 88%, transparent);
 }
+.hero-field { opacity: 0; transition: opacity 1.6s var(--ease) 0.2s; }
 html.is-ready .hero-field, html:not(.js) .hero-field { opacity: 1; }
+/* The sculpture: over the floor and under the plane that leaves on scroll. Unmasked, so it can stand tall. */
+.hero-spheres { z-index: auto; -webkit-mask-image: none; mask-image: none; }
 
 /* The name sits over the top of the stack. */
 .hero .name { z-index: 2; }
@@ -375,12 +376,10 @@ html.is-ready .hero-field, html:not(.js) .hero-field { opacity: 1; }
   /* The pose. Script drives these; the values here are the still pose. */
   --rx: 60deg;
   --rz: -25deg;
-  --spread: 1;
   --tx: 0px;
   --ty: 0px;
   --s: 1;
   --amb: 1;
-  --shade: rgba(0, 0, 0, 0.6);
   --scene-min: clamp(190px, 24svh, 640px);
   /* The height of the scene, worked out from the viewport: a first screen less the padding of the hero, its
      top line, the name and its three-line foot. (The height itself is flexed, so it cannot be read here.) */
@@ -395,13 +394,14 @@ html.is-ready .hero-field, html:not(.js) .hero-field { opacity: 1; }
   margin-block: var(--hero-gap);
   pointer-events: none;
 }
-:root[data-theme="light"] .scene { --shade: rgba(16, 17, 19, 0.2); }
 .scene.is-landed .stage { visibility: hidden; }
+/* The plane only shows once the sculpture's spheres have poured into it on scroll; without the sculpture, it is the hero. */
+html:not(.js) .scene, .scene.is-plain { --reveal: 1; }
 
 .stage {
   position: absolute;
   inset: 0;
-  /* 1800px: the script draws the ground through the same camera (PERSPECTIVE in hero-scene.tsx). */
+  /* 1800px: the script works out the plane's corners through the same camera (PLANE_PERSPECTIVE in hero-scene.tsx). */
   perspective: 1800px;
   perspective-origin: 50% calc(50% + var(--w) * 0.14);
 }
@@ -416,43 +416,15 @@ html.is-ready .hero-field, html:not(.js) .hero-field { opacity: 1; }
   transform: translate3d(var(--tx), var(--ty), 0) scale(var(--s)) rotateX(var(--rx)) rotateZ(var(--rz));
 }
 
-/* A soft shadow on the ground under the stack. */
-.ground {
-  position: absolute;
-  inset: -16% -12%;
-  background: radial-gradient(closest-side, var(--shade), transparent 74%);
-  opacity: var(--amb);
-  transform: translateZ(calc(var(--g0) * -0.5));
-  pointer-events: none;
-}
-
+/* The plane: a slab with a deck of project screens on it. */
 .layer {
-  --ink: var(--line-strong);
   position: absolute;
   inset: 0;
   transform-style: preserve-3d;
-  transform: translateZ(calc(var(--i) * var(--g0) * var(--spread)));
-  pointer-events: auto;
+  opacity: var(--reveal, 0);
+  pointer-events: none;
 }
-.scene.is-flying .layer { pointer-events: none; }
-.layer.is-dim { --ink: var(--line); }
-.layer-body {
-  position: absolute;
-  inset: 0;
-  overflow: hidden;
-  border: var(--bw, 1px) solid var(--ink);
-  border-radius: var(--round);
-  opacity: var(--amb);
-  transition: transform 0.7s var(--ease), border-color 0.5s var(--ease);
-}
-.layer.is-active .layer-body { transform: translateZ(calc(var(--g0) * 0.3)); border-color: var(--fg); }
-.layer-body svg { position: absolute; inset: 0; width: 100%; height: 100%; fill: none; stroke: var(--ink); stroke-width: 1; transition: stroke 0.5s var(--ease); }
-.layer-body svg * { vector-effect: non-scaling-stroke; }
-.layer.is-active .layer-body svg { stroke: var(--fg); }
-
-/* The interface layer is a slab with a deck of project screens on it. */
-.layer--interface { cursor: pointer; }
-.layer--interface .layer-body { overflow: visible; border: 0; opacity: 1; transform-style: preserve-3d; }
+.layer-body { position: absolute; inset: 0; border-radius: var(--round); transform-style: preserve-3d; }
 .glow, .slab { position: absolute; inset: 0; border-radius: var(--round); opacity: var(--amb); pointer-events: none; }
 .glow {
   transform: translateZ(calc(var(--w) * -0.016));
@@ -474,51 +446,10 @@ html.is-ready .hero-field, html:not(.js) .hero-field { opacity: 1; }
   transition: opacity 0.6s var(--ease), transform 1s var(--ease);
 }
 .slide.is-current { opacity: 1; transform: none; }
-.slide.is-leaving { transform: translateZ(calc(var(--g0) * -0.4)); }
-.deck.is-snapped .slide { transition: none; }
 .slide img { width: 100%; height: 100%; object-fit: cover; object-position: top center; }
 /* A veil of the page colour: it holds the travelling plane back while it passes behind the type of the next section. */
 .slide::after { content: ""; position: absolute; inset: 0; background: var(--bg); opacity: var(--veil, 0); }
 .scene:not(.is-flying) .slide::after { transition: opacity 0.5s var(--ease); }
-.layer--interface.is-dim .slide::after { opacity: 0.55; }
-
-.layer--service .layer-body { background: color-mix(in srgb, var(--fg) 7%, var(--bg)); }
-.layer--service .grid { opacity: 0.5; }
-.layer--service .route { stroke: var(--accent); stroke-dasharray: 5 7; animation: route 1.4s linear infinite; }
-.layer--service rect { fill: var(--bg); }
-@keyframes route { to { stroke-dashoffset: -24; } }
-
-.layer--infrastructure .layer-body {
-  border-style: dashed;
-  background:
-    radial-gradient(circle, var(--ink) 1px, transparent 1.5px) 0 0 / calc(var(--w) * 0.05) calc(var(--w) * 0.05),
-    color-mix(in srgb, var(--fg) 4%, var(--bg));
-}
-.layer--infrastructure rect, .layer--infrastructure circle { fill: var(--bg); }
-
-.wire {
-  position: absolute;
-  width: 1px;
-  height: calc(var(--g0) * var(--spread) * 2);
-  background: repeating-linear-gradient(to bottom, var(--line-strong) 0 3px, transparent 3px 8px);
-  opacity: var(--amb);
-  transform-origin: top;
-  transform: rotateX(90deg);
-}
-.packet {
-  position: absolute;
-  width: calc(var(--w) * 0.014);
-  aspect-ratio: 1;
-  border-radius: 50%;
-  background: var(--accent);
-  opacity: var(--amb);
-  animation: packet 3.6s linear infinite;
-}
-@keyframes packet {
-  from { transform: translateZ(0); }
-  to { transform: translateZ(calc(var(--g0) * var(--spread) * 2)); }
-}
-.is-paused .packet, .is-paused .route { animation-play-state: paused; }
 
 /* The real image stays out of the way while the travelling plane is on its way to it. */
 .frame.is-landing { visibility: hidden; }
@@ -662,6 +593,34 @@ html.is-ready .hero-field, html:not(.js) .hero-field { opacity: 1; }
 @media (hover: hover) {
   .toolkit-list:has(.tool:hover) .tool:not(:hover) { color: var(--faint); }
   .tool:hover::after { opacity: 1; transform: none; }
+}
+
+/* ---------- Scroll line ---------- */
+
+/* One line winding down the page behind everything in it; scroll draws it (scroll-line.tsx). */
+main { position: relative; isolation: isolate; }
+.scroll-line {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  fill: none;
+  stroke-linecap: round;
+  pointer-events: none;
+}
+.scroll-line path { vector-effect: non-scaling-stroke; }
+.scroll-line-route { stroke: var(--line-strong); stroke-width: 1.5; stroke-dasharray: 2 9; }
+.scroll-line-drawn { stroke: color-mix(in srgb, var(--fg) 52%, transparent); stroke-width: 3; }
+.scroll-line-tail { stroke: var(--accent); stroke-width: 5; }
+.scroll-line-head { opacity: 0; transition: opacity 0.4s var(--ease); }
+.scroll-line-head circle { fill: var(--accent); }
+.scroll-line-head .scroll-line-ring { fill: none; stroke: var(--accent); stroke-width: 1; transform-box: fill-box; transform-origin: center; animation: scroll-ring 1.8s var(--ease) infinite; }
+@keyframes scroll-ring {
+  from { opacity: 0.8; transform: scale(0.3); }
+  to { opacity: 0; transform: scale(1.4); }
 }
 
 /* ---------- Work ---------- */
