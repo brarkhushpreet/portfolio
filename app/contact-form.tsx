@@ -1,8 +1,9 @@
 "use client";
 
-import { ArrowUpRight, Check, LoaderCircle } from "lucide-react";
+import { ArrowUpRight, Check } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { CONTACT_EMAIL, validateContactMessage } from "./contact-delivery";
+import { VenomButton } from "./components/venom-button";
 
 export function ContactForm() {
   const [status, setStatus] = useState<"idle" | "sending" | "sent" | "error">("idle");
@@ -84,9 +85,7 @@ export function ContactForm() {
         </div>
         <div className="contact-actions">
           <p>Or email me at <a href={`mailto:${CONTACT_EMAIL}`}>{CONTACT_EMAIL}</a></p>
-          <button className="pill pill--accent" type="submit" disabled={status === "sending"}>
-            {status === "sending" ? <>Sending <LoaderCircle className="spin" size={17} aria-hidden="true" /></> : <>Send message <ArrowUpRight size={17} aria-hidden="true" /></>}
-          </button>
+          <VenomButton sending={status === "sending"} />
         </div>
       </fieldset>
 

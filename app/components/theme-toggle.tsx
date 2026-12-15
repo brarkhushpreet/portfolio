@@ -1,5 +1,6 @@
 "use client";
 
+import { Moon, Sun } from "lucide-react";
 import type { MouseEvent } from "react";
 
 const THEME_COLORS = { dark: "#0c0d0f", light: "#edece8" };
@@ -89,7 +90,8 @@ export function ThemeToggle() {
 
   return (
     <button className="theme-toggle" type="button" onClick={toggle} aria-label="Switch between dark and light theme">
-      <span aria-hidden="true" />
+      <Moon className="only-dark" size={16} strokeWidth={1.8} aria-hidden="true" />
+      <Sun className="only-light" size={17} strokeWidth={1.8} aria-hidden="true" />
     </button>
   );
 }

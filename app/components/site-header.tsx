@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { links } from "../content";
 import { ThemeToggle } from "./theme-toggle";
 
@@ -13,7 +13,6 @@ const sections = [
 
 export function SiteHeader() {
   const [current, setCurrent] = useState("");
-  const percent = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
     const observer = new IntersectionObserver((entries) => {
@@ -29,9 +28,6 @@ export function SiteHeader() {
     let frame = 0;
     const update = () => {
       frame = 0;
-      const max = document.documentElement.scrollHeight - window.innerHeight;
-      const value = max > 0 ? Math.round((window.scrollY / max) * 100) : 0;
-      if (percent.current) percent.current.textContent = `${String(Math.min(100, Math.max(0, value))).padStart(2, "0")}%`;
       if (window.scrollY < window.innerHeight * 0.4) setCurrent("");
     };
     const onScroll = () => { if (!frame) frame = window.requestAnimationFrame(update); };
@@ -57,7 +53,6 @@ export function SiteHeader() {
         ))}
       </nav>
       <div className="top-end">
-        <span className="mono top-percent" ref={percent} aria-hidden="true">00%</span>
         <ThemeToggle />
         <a className="pill pill--small top-resume" href={links.resume} download>Résumé</a>
       </div>

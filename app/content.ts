@@ -38,8 +38,8 @@ export const links = {
 export const projects: Project[] = [
   {
     id: "echopass",
-    title: "EchoPass / ClassPulse",
-    shortTitle: "EchoPass",
+    title: "ClassPulse",
+    shortTitle: "ClassPulse",
     subtitle: "Verifiable classroom presence, without roll-call friction",
     year: "2025—26",
     status: "Capstone",
@@ -55,13 +55,14 @@ export const projects: Project[] = [
     repoUrl: "https://github.com/brarkhushpreet/AMS",
     lead: 0,
     shots: [
-      { src: "/projects/echopass-current-dark.jpg", light: "/projects/echopass-current-light.jpg", alt: "EchoPass teacher overview with classroom, student, session, and attendance totals", label: "Teacher overview", caption: "Classrooms, students, sessions, and attendance at a glance. This capture follows the page theme: switch it and the screenshot switches too." },
-      { src: "/projects/echopass-theme-motion.webp", video: "/projects/echopass-theme-motion.mp4", alt: "Switching the EchoPass teacher workspace from light to dark mode", label: "Light → dark", caption: "One workspace, two themes. A real light-to-dark switch keeps the dashboard in context." },
-      { src: "/projects/echopass-classrooms-dark.jpg", alt: "EchoPass classroom directory and attendance summaries in dark mode", label: "Classroom directory", caption: "The classroom directory brings rosters, session counts, and attendance summaries into a single view." },
-      { src: "/projects/echopass-filter-motion.webp", video: "/projects/echopass-filter-motion.mp4", alt: "Filtering EchoPass attendance by verification method", label: "Filter attendance", caption: "A real interaction in the attendance archive: narrow sessions by verification method." },
-      { src: "/projects/echopass-method-motion.webp", video: "/projects/echopass-method-motion.mp4", alt: "Switching between location and ultrasound classroom controls", label: "Choose a presence check", caption: "Switch between location and ultrasound before opening a check-in window. No session is started in this clip." },
-      { src: "/projects/echopass-current-mobile-dark.jpg", light: "/projects/echopass-current-mobile-light.jpg", alt: "Updated EchoPass teacher dashboard on mobile", label: "Responsive dashboard", caption: "The updated teacher overview at phone width.", format: "mobile" },
-      { src: "/projects/echopass-classrooms-mobile.jpg", alt: "EchoPass classroom directory on a phone in dark mode", label: "Mobile classrooms", caption: "Classroom cards reflow into a focused, single-column directory on a phone.", format: "mobile" },
+      { src: "/projects/classpulse/lead.jpg", video: "/projects/classpulse/classpulse.mp4", alt: "ClassPulse demo switching from ultrasound to a classroom radius and showing a signed receipt", label: "ClassPulse in motion", caption: "A classroom check-in, from the first signal to a signed receipt." },
+      { src: "/projects/classpulse/hero.webp", light: "/projects/classpulse/light.webp", alt: "ClassPulse homepage with a blue wave behind the headline Be in the room. Prove it cleanly.", label: "Homepage", caption: "An animated sound wave introduces the two ways to verify attendance." },
+      { src: "/projects/classpulse/audio.jpg", alt: "Operating Systems demo with a live acoustic signal and 32 of 36 students checked in", label: "Acoustic signal", caption: "The teacher can follow the room signal and see check-ins arrive in real time." },
+      { src: "/projects/classpulse/geo.jpg", alt: "ClassPulse preview showing a successful check within a 40-metre classroom radius", label: "Classroom radius", caption: "The location check records distance and accuracy without storing student coordinates." },
+      { src: "/projects/classpulse/stages.jpg", alt: "ClassPulse acoustic protocol with a 3D sphere surrounded by frequency bars", label: "Interactive protocol", caption: "Three interactive models explain the room signal, the location check and the cryptographic seal." },
+      { src: "/projects/classpulse/steps.jpg", alt: "ClassPulse workflow showing enrollment, a live verification session and a signed record", label: "From roster to receipt", caption: "Teachers add students, open a check-in window and seal the attendance record." },
+      { src: "/projects/classpulse/mobile.webp", alt: "ClassPulse landing page on a phone", label: "Mobile homepage", caption: "Classroom setup and the interactive demo at phone width.", format: "mobile" },
+      { src: "/projects/classpulse/mobilelive.webp", alt: "ClassPulse mobile demo with session totals below the ultrasonic signal", label: "Mobile session", caption: "The live signal, check-in count and latest arrivals share one column.", format: "mobile" },
     ],
   },
   {

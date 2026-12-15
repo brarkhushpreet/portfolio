@@ -18,11 +18,18 @@ export function Clip({ src, poster, alt, eager = false }: { src: string; poster:
   useEffect(() => {
     const player = video.current;
     if (!player) return;
+    const lead = player.closest(".project-lead .frame");
     let visible = false;
     const sync = () => {
-      if (visible && !paused && !document.hidden) void player.play().catch(() => {});
+      // The hero uses the poster until the moving plane lands on the first card.
+      if (lead?.classList.contains("is-landing")) {
+        player.pause();
+        if (player.currentTime > 0) player.currentTime = 0;
+      } else if (visible && !paused && !document.hidden) void player.play().catch(() => {});
       else player.pause();
     };
+    const landing = lead ? new MutationObserver(sync) : null;
+    if (lead) landing?.observe(lead, { attributes: true, attributeFilter: ["class"] });
     const observer = new IntersectionObserver(([entry]) => {
       visible = entry.isIntersecting;
       sync();
@@ -31,6 +38,7 @@ export function Clip({ src, poster, alt, eager = false }: { src: string; poster:
     document.addEventListener("visibilitychange", sync);
     return () => {
       observer.disconnect();
+      landing?.disconnect();
       document.removeEventListener("visibilitychange", sync);
       player.pause();
     };

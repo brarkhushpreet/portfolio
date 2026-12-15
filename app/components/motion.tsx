@@ -63,18 +63,40 @@ export function Motion() {
       if (alreadyOpen) {
         root.classList.add("is-ready");
       } else {
-        gsap.set(".name-char", { yPercent: 112 });
         gsap.set("[data-intro]", { opacity: 0, y: 22 });
         gsap.set(".top > *", { opacity: 0, y: -14 });
         const intro = gsap.timeline({ paused: true, defaults: { ease: "expo.out" } });
         intro
-          .to(".name-char", { yPercent: 0, duration: 1.25, stagger: 0.032, clearProps: "transform" }, 0.18)
-          .to("[data-intro]", { opacity: 1, y: 0, duration: 1.1, stagger: 0.09, clearProps: "transform,opacity" }, 0.55)
-          .to(".top > *", { opacity: 1, y: 0, duration: 0.9, stagger: 0.06, clearProps: "transform,opacity" }, 0.7);
-        curtain = window.setTimeout(() => {
+          .to("[data-intro]", { opacity: 1, y: 0, duration: 0.95, stagger: 0.07, clearProps: "transform,opacity" }, 0.66)
+          .to(".top > *", { opacity: 1, y: 0, duration: 0.88, stagger: 0.05, clearProps: "transform,opacity" }, 0.6);
+        // The counter starts at first paint. Let it finish and give the
+        // renderer a chance to draw the wave while the curtain is opaque.
+        const counter = document.querySelector(".curtain-count");
+        const deadline = Math.max(performance.now() + 850, CURTAIN_MS + 550);
+        const lift = () => {
+          const counting = counter?.getAnimations().some(animation => animation.playState === "running");
+          if (performance.now() < deadline && window.scrollY < 1 && (counting || document.querySelector(".hero-spheres:not([data-formed])"))) {
+            curtain = window.setTimeout(lift, 24);
+            return;
+          }
+          // Match the actual heading to the signature in the last frame of
+          // the counter, then move it home without touching document layout.
+          const signature = document.querySelector<HTMLElement>(".curtain .name-line");
+          const title = document.querySelector<HTMLElement>("#hero-name .name-line");
+          if (signature && title && window.scrollY < 1 && !root.classList.contains("is-ready")) {
+            const start = signature.getBoundingClientRect();
+            const end = title.getBoundingClientRect();
+            const scale = parseFloat(getComputedStyle(signature).fontSize) / parseFloat(getComputedStyle(title).fontSize);
+            intro.fromTo(title, {
+              x: start.left - end.left, y: start.top - end.top, scale, transformOrigin: "0 0",
+            }, {
+              x: 0, y: 0, scale: 1, duration: 1.02, ease: "power3.inOut", clearProps: "transform,transformOrigin",
+            }, 0);
+          }
           root.classList.add("is-ready");
           intro.play();
-        }, Math.max(0, CURTAIN_MS - performance.now()));
+        };
+        curtain = window.setTimeout(lift, Math.max(0, CURTAIN_MS - performance.now()));
       }
 
       gsap.utils.toArray<HTMLElement>("[data-rise]").forEach((element) => {

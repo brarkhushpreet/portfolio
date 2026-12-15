@@ -1,9 +1,9 @@
 import type { SculptureColours, SculptureFrame } from "./particle-sculpture";
-import { sampleForm, type Form } from "./sculpture-forms";
+import { createRibbon, STEPS, STRANDS } from "./sculpture-forms";
 import { CELL, createWake } from "./sculpture-wake";
 
 /**
- * The hero sculpture on the GPU (WebGL2): the same `</>`, the same feel as the
+ * The hero sculpture on the GPU (WebGL2): the same forms and feel as the
  * CPU engine (particle-sculpture.ts), but with several times as many spheres
  * and a real bloom.
  *
@@ -23,7 +23,6 @@ import { CELL, createWake } from "./sculpture-wake";
 const WIDTH = 512;
 const PERSPECTIVE = 2400;
 const STEP = 1 / 60;
-const ANCHORS = 420;
 /** The jiggle's frequencies, in radians a second. */
 const JIGGLE_RATES = [5.2, 7.4, 10.1, 13.1];
 /** Sphere radius in units: the smallest, and how much larger some are. Smaller than the CPU engine's, as there are more of them. */
@@ -59,9 +58,7 @@ function random(seed: number) {
 
 /** Where each sphere's home is this frame, shared by the simulation and the drawing. */
 const HOME = `
-uniform highp sampler2D uPos;
-uniform highp sampler2D uNrm;
-uniform highp sampler2D uWave;
+uniform highp sampler2D uRibbon;
 uniform highp sampler2D uJig;
 uniform highp sampler2D uRate;
 uniform highp sampler2D uMisc;
@@ -69,15 +66,20 @@ uniform highp sampler2D uScat;
 uniform highp sampler2D uMote;
 uniform int uWidth;
 uniform float uTime;
-uniform vec4 uRipple;
 uniform vec2 uCentre;
 uniform float uUnit;
 uniform vec4 uTurn;
 uniform float uScatter;
 uniform float uGather;
-uniform vec2 uQuad[4];
+uniform vec3 uQuad[4];
 
 const float PERSPECTIVE = ${PERSPECTIVE.toFixed(1)};
+
+// One diagonal front transfers the material from threads to pixels.
+float develop(vec2 uv) {
+  float offset = 0.17 * uv.x + 0.045 * (1.0 - uv.y);
+  return smoothstep(0.31 + offset, 0.77 + offset, uGather);
+}
 
 struct Home {
   vec2 screen;
@@ -85,62 +87,70 @@ struct Home {
   float k;
   float apart;
   float into;
-  vec3 nrm;
-  float depth;
   float seed;
   float one;
   float two;
   vec3 jig;
+  float heat;
 };
 
-Home home(ivec2 at) {
-  Home h;
-  vec4 P = texelFetch(uPos, at, 0);
-  vec4 N = texelFetch(uNrm, at, 0);
-  vec4 W = texelFetch(uWave, at, 0);
-  vec4 J = texelFetch(uJig, at, 0);
-  vec4 R = texelFetch(uRate, at, 0);
-  vec4 S = texelFetch(uScat, at, 0);
-  vec4 M = texelFetch(uMote, at, 0);
-  vec4 X = texelFetch(uMisc, at, 0);
-  h.seed = N.w;
-  h.nrm = N.xyz;
-  h.depth = P.w;
-  // Two slow waves pull the form about; every sphere jiggles in a small orbit of its own.
-  h.one = W.x * uRipple.x + W.y * uRipple.y;
-  h.two = W.z * uRipple.z + W.w * uRipple.w;
-  float ripple = (h.one * 0.6 + h.two * 0.4) * 0.03;
-  vec3 p = P.xyz + N.xyz * ripple + vec3(h.one * 0.045, h.two * 0.05, (h.one - h.two) * 0.025);
-  h.jig = sin(uTime * R.xyz + J.yzw) * J.x;
-  p += h.jig;
-  if (M.x > 0.0) {
-    float a = uTime * M.y + M.z;
-    p += vec3(cos(a), sin(a * 0.7) * 0.6, sin(a)) * M.x;
-  }
-  // Scattered: the opening, and leaving on small screens.
-  float apart = clamp((uScatter - h.seed * 0.45) / 0.55, 0.0, 1.0);
-  apart = apart * apart * (3.0 - 2.0 * apart);
-  h.apart = apart;
-  p += S.xyz * apart;
-  // Turn, tilt, project.
+// The dots and the textured surface use the very same positions and camera.
+vec4 ribbonAt(vec2 uv, float one, float two) {
+  float u = uv.x + uv.x * (1.0 - uv.x) * (one * 0.12 + two * 0.045);
+  float column = u * ${STEPS - 1}.0;
+  ivec2 cell = ivec2(min(int(column), ${STEPS - 2}), min(int(uv.y * ${STRANDS}.0), ${STRANDS - 1}));
+  return mix(texelFetch(uRibbon, cell, 0), texelFetch(uRibbon, cell + ivec2(1, 0), 0), column - float(cell.x));
+}
+
+vec3 project(vec3 p) {
   float x1 = p.x * uTurn.x + p.z * uTurn.y;
   float z1 = -p.x * uTurn.y + p.z * uTurn.x;
   float y2 = p.y * uTurn.z - z1 * uTurn.w;
   float z2 = p.y * uTurn.w + z1 * uTurn.z;
   float k = PERSPECTIVE / (PERSPECTIVE - z2 * uUnit);
-  vec2 s = uCentre + vec2(x1, -y2) * uUnit * k;
-  // Poured into the plane.
-  float into = 0.0;
-  if (uGather > 0.0) {
-    into = clamp((uGather - h.seed * 0.35) / 0.65, 0.0, 1.0);
-    into = into * into * (3.0 - 2.0 * into);
-    vec2 q = mix(mix(uQuad[0], uQuad[1], X.z), mix(uQuad[3], uQuad[2], X.z), X.w);
-    s = mix(s, q, into);
+  return vec3(uCentre + vec2(x1, -y2) * uUnit * k, z2);
+}
+
+// As the cloth opens, one last bend travels along its length. Both the
+// displacement and its velocity reach zero at the handoff to the DOM.
+vec3 fold(vec2 start, vec2 uv) {
+  if (uGather <= 0.0) return vec3(start, 1.0);
+  float bend = 4.0 * uGather * (1.0 - uGather);
+  float phase = uv.x * 5.7 - 1.7 * uGather + 0.65 * (uv.y - 0.5);
+  vec2 sheet = uv + bend * vec2(0.022 * cos(phase), 0.17 * sin(phase) - 0.04);
+  vec3 q = mix(mix(uQuad[0], uQuad[1], sheet.x), mix(uQuad[3], uQuad[2], sheet.x), sheet.y);
+  return vec3(mix(start, q.xy / q.z, uGather), mix(1.0, q.z, uGather));
+}
+
+Home home(ivec2 at) {
+  Home h;
+  vec4 J = texelFetch(uJig, at, 0);
+  vec4 R = texelFetch(uRate, at, 0);
+  vec4 S = texelFetch(uScat, at, 0);
+  vec4 M = texelFetch(uMote, at, 0);
+  vec4 X = texelFetch(uMisc, at, 0);
+  h.seed = M.w;
+  h.one = sin(9.0 * X.z - uTime * 1.07 + 1.8 * X.w);
+  h.two = sin(15.0 * X.z - uTime * 1.36 - 2.4 * X.w);
+  h.jig = sin(uTime * R.xyz + J.yzw) * J.x;
+  vec4 f = ribbonAt(X.zw, h.one, h.two);
+  float drift = (0.0009 + 0.074 * pow(h.seed, 12.0)) * (1.0 - uGather);
+  vec3 p = f.xyz + S.xyz * drift + h.jig * 0.21;
+  h.heat = f.w * (0.88 + h.two * 0.14 + 0.14 * h.one) + 0.23 * (h.seed - 0.5);
+  if (M.x > 0.0) {
+    float a = uTime * M.y + M.z;
+    p += vec3(cos(a), sin(a * 0.7) * 0.6, sin(a)) * M.x;
   }
-  h.screen = s;
-  h.z2 = z2;
-  h.k = k;
-  h.into = into;
+  float apart = clamp((uScatter - h.seed * 0.45) / 0.55, 0.0, 1.0);
+  apart = apart * apart * (3.0 - 2.0 * apart);
+  h.apart = apart;
+  p += S.xyz * apart;
+  p.xy += vec2(-p.y, p.x) * (apart * 1.6);
+  vec3 view = project(p);
+  h.screen = uGather > 0.0 ? fold(view.xy, X.zw).xy : view.xy;
+  h.z2 = view.z;
+  h.k = PERSPECTIVE / (PERSPECTIVE - view.z * uUnit);
+  h.into = uGather;
   return h;
 }
 `;
@@ -272,8 +282,9 @@ uniform highp sampler2D uOff;
 uniform highp sampler2D uVel;
 uniform vec2 uView;
 uniform float uRatio;
-uniform float uVanish;
-uniform vec3 uLight;
+uniform highp sampler2D uImage;
+uniform float uHasImage;
+out vec4 vImage;
 out float vPale;
 out float vFog;
 out float vShade;
@@ -283,6 +294,7 @@ void main() {
   vPale = 0.0;
   vFog = 0.0;
   vShade = 0.0;
+  vImage = vec4(0.0);
   if (h.apart >= 0.999) {
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     gl_PointSize = 0.0;
@@ -290,29 +302,25 @@ void main() {
   }
   vec3 o = texelFetch(uOff, at, 0).xyz;
   float pale = texelFetch(uVel, at, 0).w;
-  // Lit by the surface of the form.
-  vec3 n = h.nrm;
-  float nx1 = n.x * uTurn.x + n.z * uTurn.y;
-  float nz1 = -n.x * uTurn.y + n.z * uTurn.x;
-  float ny2 = n.y * uTurn.z - nz1 * uTurn.w;
-  float nz2 = n.y * uTurn.w + nz1 * uTurn.z;
-  float lambert = max(0.0, dot(vec3(nx1, ny2, nz2), uLight));
-  float inside = 1.0 - min(0.4, h.depth) * 1.4;
-  float lit = (0.28 + 0.9 * lambert) * inside;
-  lit += (0.95 - lit) * h.into;
-  float capped = min(lit, 0.92);
-  lit = capped + (1.0 - capped) * pale * 0.6;
+  float lit = h.heat * (0.96 + 0.08 * h.z2);
+  lit = mix(lit, 0.65 + 0.55 * h.seed, h.into);
+  lit = mix(lit, 1.32, pale);
   float pop = 1.0 + clamp(o.z / 260.0, -0.35, 0.4);
   float radius = texelFetch(uScat, at, 0).w;
-  float size = radius * 2.0 * uUnit * h.k * pop * (1.0 - h.apart * 0.8) * (1.0 - h.into * 0.2) * (1.0 - clamp((uVanish - h.seed * 0.5) / 0.5, 0.0, 1.0));
-  vec2 s = h.screen + o.xy;
+  float grain = 0.52 + h.seed * 0.38;
+  float size = max(1.0, radius * 2.0 * min(uUnit, 135.0) * h.k * pop * grain) * (1.0 - h.apart * 0.8);
+  vec2 s = h.screen + o.xy * (1.0 - h.into) * (1.0 - h.into) * (0.18 + 0.82 * h.seed);
+  if (h.into > 0.0 && uHasImage > 0.5) {
+    vec2 uv = texelFetch(uMisc, at, 0).zw;
+    vImage = vec4(textureLod(uImage, uv, 0.0).rgb, develop(uv));
+  }
   vec2 c = s / uView * 2.0 - 1.0;
   float depth = clamp(0.5 - (h.z2 * uUnit + o.z) / (PERSPECTIVE * 0.8), 0.0, 1.0);
   gl_Position = vec4(c.x, -c.y, depth * 2.0 - 1.0, 1.0);
   gl_PointSize = max(size, 0.0) * uRatio;
-  vPale = pale;
+  vPale = max(pale, smoothstep(0.54, 1.15, lit));
   vFog = clamp(0.08 - h.z2 * 0.09 - o.z / 900.0, 0.0, 0.45);
-  vShade = lit;
+  vShade = clamp(lit * 1.12, 0.07, 1.18);
 }`;
 
 const POINT_FRAGMENT = `#version 300 es
@@ -321,9 +329,11 @@ uniform vec3 uBase;
 uniform vec3 uPale;
 uniform vec3 uBg;
 uniform float uGlow;
+uniform float uVanish;
 in float vPale;
 in float vFog;
 in float vShade;
+in vec4 vImage;
 layout(location = 0) out vec4 outColour;
 layout(location = 1) out vec4 outGlow;
 void main() {
@@ -335,41 +345,90 @@ void main() {
   // Stirred spheres look lit from within, so they lose most of their own shading.
   own = mix(own, 1.0, vPale * 0.4);
   vec3 colour = mix(uBase, uPale, vPale);
-  vec3 lit = colour * own * vShade + pow(max(n.z, 0.0), 18.0) * 0.1 * vShade;
-  outColour = vec4(mix(lit, uBg, vFog * (1.0 - vPale)), 1.0);
-  // What the bloom is made from: only stirred spheres give off light.
-  outGlow = vec4(uPale * smoothstep(0.12, 0.75, vPale) * uGlow * own, 1.0);
+  vec3 lit = mix(uBg, colour, min(1.0, own * vShade) * (1.0 - vFog * (1.0 - vPale)));
+  float alpha = (1.0 - uVanish) * (0.73 + 0.27 * vPale);
+  outColour = vec4(mix(lit, vImage.rgb, vImage.a), 1.0) * alpha;
+  outGlow = vec4(mix(uBase, uPale, vPale * 0.26) * (vPale + 0.24) * uGlow * own * (1.0 - vImage.a), 1.0) * alpha;
 }`;
 
-const LINE_VERTEX = `#version 300 es
+// Join adjacent threads into strips, repeating the endpoints to bridge rows
+// with zero-area triangles. The final projection matches CSS perspective.
+const STRIP = 2 * (STEPS + 1);
+const SHEET_VERTEX = `#version 300 es
 precision highp float;
 precision highp int;
 ${HOME}
-uniform highp sampler2D uVel;
 uniform vec2 uView;
-uniform float uWire;
-in float aIndex;
-out float vAlpha;
+out vec2 vUv;
+out vec3 vCloth;
 void main() {
-  int id = int(aIndex);
-  ivec2 at = ivec2(id % uWidth, id / uWidth);
-  Home h = home(at);
-  float pale = texelFetch(uVel, at, 0).w;
-  vec2 c = h.screen / uView * 2.0 - 1.0;
-  gl_Position = vec4(c.x, -c.y, 0.0, 1.0);
-  // Faint at rest, brighter where the spheres have been carried off it.
-  vAlpha = (0.04 + pale * 0.3) * uWire;
+  int id = clamp(gl_VertexID % ${STRIP} - 1, 0, ${2 * STEPS - 1});
+  int row = gl_VertexID / ${STRIP} + id % 2;
+  vUv = vec2(float(id / 2) / ${STEPS - 1}.0, float(row) / ${STRANDS - 1}.0);
+  float one = sin(9.0 * vUv.x - uTime * 1.07 + 1.8 * vUv.y);
+  float two = sin(15.0 * vUv.x - uTime * 1.36 - 2.4 * vUv.y);
+  vec4 fibre = ribbonAt(vUv, one, two);
+  vec3 view = project(fibre.xyz);
+  vCloth = vec3(fibre.w, view.z, develop(vUv));
+  vec3 sheet = fold(view.xy, vUv);
+  vec2 ndc = (sheet.xy / uView * 2.0 - 1.0) * vec2(1.0, -1.0);
+  gl_Position = vec4(ndc * sheet.z, 0.0, sheet.z);
 }`;
 
-const LINE_FRAGMENT = `#version 300 es
+const SHEET_FRAGMENT = `#version 300 es
 precision highp float;
-uniform vec3 uLine;
-in float vAlpha;
+uniform sampler2D uImage;
+uniform float uGather;
+uniform float uTime;
+uniform float uScatter;
+uniform float uHasImage;
+uniform float uGlow;
+uniform vec3 uSteel;
+uniform vec3 uInk;
+in vec2 vUv;
+in vec3 vCloth;
 layout(location = 0) out vec4 outColour;
 layout(location = 1) out vec4 outGlow;
+
+// Filter the individual threads when the surface turns edge-on.
+float thread(float x, float radius) {
+  float pixel = max(fwidth(x), 0.001);
+  float d = abs(fract(x + 0.5) - 0.5);
+  return (1.0 - smoothstep(radius - pixel * 0.5, radius + pixel * 0.5, d))
+    * (1.0 - smoothstep(0.4, 1.1, pixel));
+}
+
 void main() {
-  outColour = vec4(uLine * vAlpha, vAlpha);
-  outGlow = vec4(0.0);
+  float u = vUv.x;
+  float v = vUv.y;
+  float wave = sin(6.283 * u - uTime * 0.69 + 2.1 * v);
+  float warp = v + 0.017 * wave * sin(3.14159 * v);
+  float hair = thread(warp * 62.0, 0.082);
+  float cord = thread(warp * 13.0, 0.018);
+  float hem = exp(-min(v, 1.0 - v) * 104.0);
+  float ripple = 0.5 + 0.5 * cos(41.0 * warp + 2.5 * wave - uTime * 0.53);
+  float glint = pow(0.5 + 0.5 * cos(10.2 * u - 1.38 * uTime + 3.8 * v), 7.0);
+  float facing = clamp(0.68 + 0.16 * vCloth.y, 0.16, 1.0);
+  float heat = clamp(vCloth.x * facing, 0.025, 1.6);
+  float gleam = (0.24 + 0.76 * ripple) * hair + 0.33 * cord + 0.76 * hem;
+  float shine = (0.12 + gleam + 0.22 * glint) * heat;
+  float opacity = min(0.94, shine) * (1.0 - uScatter);
+  vec3 silver = mix(uSteel, uInk, smoothstep(0.3, 1.4, heat + 0.45 * gleam + 0.28 * glint));
+  vec4 silk = vec4(silver * opacity, opacity);
+
+  // The texture replaces the light on the same moving surface. No separate
+  // rectangular mask passes over the wave during the transition.
+  vec2 p = abs(vUv - 0.5) * vec2(2.0, 1.0) - vec2(0.96, 0.46);
+  float edge = length(max(p, 0.0)) + min(max(p.x, p.y), 0.0) - 0.04;
+  float aa = max(fwidth(edge), 0.0001);
+  float coverage = 1.0 - smoothstep(-0.5 * aa, 0.5 * aa, edge);
+  float border = smoothstep(-1.5 * aa, -0.5 * aa, edge);
+  float light = 0.5 + 0.5 * cos(5.7 * u - 1.7 * uGather + 0.65 * (v - 0.5));
+  vec3 colour = texture(uImage, vUv).rgb;
+  float reveal = vCloth.z * uHasImage;
+  colour = mix(colour, uInk, 0.14 * border + 0.16 * light * (1.0 - uGather) + 0.09 * sin(reveal * 3.14159));
+  outColour = mix(silk, vec4(colour * coverage, coverage), reveal);
+  outGlow = vec4(silver * uGlow * min(shine, 1.5), 1.0) * opacity * (1.0 - reveal);
 }`;
 
 /** A 9-tap gaussian along one direction, using linear filtering to read two texels per tap. */
@@ -441,11 +500,11 @@ export function createGpuSculpture(canvas: HTMLCanvasElement, rows: number, onRe
   };
   const sim = build(FULLSCREEN, SIM);
   const points = build(POINT_VERTEX, POINT_FRAGMENT);
-  const lines = build(LINE_VERTEX, LINE_FRAGMENT);
+  const sheet = build(SHEET_VERTEX, SHEET_FRAGMENT);
   const blur = build(FULLSCREEN, BLUR);
   const composite = build(FULLSCREEN, COMPOSITE);
-  if (!sim || !points || !lines || !blur || !composite) return null;
-  const programs = [sim, points, lines, blur, composite];
+  if (!sim || !points || !sheet || !blur || !composite) return null;
+  const programs = [sim, points, sheet, blur, composite];
 
   // ---------- Textures and targets ----------
   const textures: WebGLTexture[] = [];
@@ -483,8 +542,12 @@ export function createGpuSculpture(canvas: HTMLCanvasElement, rows: number, onRe
   let read = 0;
 
   // The data each sphere is built from, uploaded once the form is sampled.
-  const DATA = ["uPos", "uNrm", "uWave", "uJig", "uRate", "uMisc", "uScat", "uMote"] as const;
+  const DATA = ["uJig", "uRate", "uMisc", "uScat", "uMote"] as const;
   const data = DATA.map(() => texture(WIDTH, rows, gl.RGBA32F, gl.RGBA, gl.FLOAT, gl.NEAREST));
+  const imageTex = texture(1, 1, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, gl.LINEAR);
+  let image: ImageData | null = null;
+  const cloth = createRibbon();
+  const ribbon = texture(STEPS, STRANDS, gl.RGBA32F, gl.RGBA, gl.FLOAT, gl.NEAREST);
 
   // The wake.
   const wake = createWake();
@@ -498,38 +561,29 @@ export function createGpuSculpture(canvas: HTMLCanvasElement, rows: number, onRe
   let depthBuffer: WebGLRenderbuffer | null = null;
   const bloom: Array<{ tex: WebGLTexture; fb: WebGLFramebuffer | null; width: number; height: number }> = [];
 
-  // The skeleton's lines: pairs of anchor indices.
-  const lineBuffer = gl.createBuffer();
-  let lineCount = 0;
   const emptyVao = gl.createVertexArray();
-  const lineVao = gl.createVertexArray();
 
   // ---------- Building the form, a slice at a time ----------
   let ready = false;
   let disposed = false;
   const channel = new MessageChannel();
   const prepare = function* (): Generator<void, void, void> {
-    const form: Form = yield* sampleForm(count, ANCHORS);
     const rand = random(3);
     const packs = DATA.map(() => new Float32Array(count * 4));
-    const [pos, nrm, wave, jig, rate, misc, scat, mote] = packs;
+    const [jig, rate, misc, scat, mote] = packs;
     for (let i = 0; i < count; i += 1) {
-      const x = form.pos[i * 3];
-      const y = form.pos[i * 3 + 1];
-      const z = form.pos[i * 3 + 2];
+      const u = (i + rand()) / count;
+      const v = rand();
       const seed = rand();
-      pos.set([x, y, z, form.depth[i]], i * 4);
-      nrm.set([form.nrm[i * 3], form.nrm[i * 3 + 1], form.nrm[i * 3 + 2], seed], i * 4);
-      wave.set(form.wave.subarray(i * 4, i * 4 + 4), i * 4);
+      mote[i * 4 + 3] = seed;
       jig.set([0.008 + rand() * 0.016, rand() * Math.PI * 2, rand() * Math.PI * 2, rand() * Math.PI * 2], i * 4);
       const band = () => JIGGLE_RATES[Math.floor(rand() * JIGGLE_RATES.length)];
       rate.set([band(), band(), band(), 0.3 + rand() * rand() * 1.9], i * 4);
-      // Swirl and lift are smooth across the form, so a stirred patch moves as one sheet.
-      misc.set([Math.sin(x * 1.3 + y * 0.8 + 0.6) * 0.9 + (rand() - 0.5) * 0.25, Math.sin(y * 1.6 - x * 0.9 + z * 2.1) * 0.9 + (rand() - 0.5) * 0.2, rand(), rand()], i * 4);
+      misc.set([Math.sin(8 * u + v * 3), Math.cos(5 * v - 12 * u), u, v], i * 4);
       const angle = rand() * Math.PI * 2;
       const reach = 2 + rand() * 4;
       scat.set([Math.cos(angle) * reach, Math.sin(angle) * reach * 0.5 - 1.2, (rand() * 2 - 1) * 2, SPHERE_RADIUS + rand() * SPHERE_SPREAD], i * 4);
-      if (rand() < 0.006) mote.set([0.25 + rand() * 0.55, (0.15 + rand() * 0.3) * (rand() > 0.5 ? 1 : -1), rand() * Math.PI * 2, 0], i * 4);
+      if (rand() < 0.016) mote.set([0.22 + rand() * 0.85, (0.15 + rand() * 0.3) * (rand() > 0.5 ? 1 : -1), rand() * Math.PI * 2, seed], i * 4);
       if (i % 8192 === 0) yield;
     }
     // One texture per slice: each is a few megabytes.
@@ -538,16 +592,6 @@ export function createGpuSculpture(canvas: HTMLCanvasElement, rows: number, onRe
       gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, WIDTH, rows, gl.RGBA, gl.FLOAT, packs[index]);
       yield;
     }
-    const indices = new Float32Array(form.edges.length);
-    form.edges.forEach((value, index) => (indices[index] = value));
-    gl.bindVertexArray(lineVao);
-    gl.bindBuffer(gl.ARRAY_BUFFER, lineBuffer);
-    gl.bufferData(gl.ARRAY_BUFFER, indices, gl.STATIC_DRAW);
-    const location = gl.getAttribLocation(lines.program, "aIndex");
-    gl.enableVertexAttribArray(location);
-    gl.vertexAttribPointer(location, 1, gl.FLOAT, false, 0, 0);
-    gl.bindVertexArray(null);
-    lineCount = indices.length;
   };
   const builder = prepare();
   const work = () => {
@@ -572,15 +616,9 @@ export function createGpuSculpture(canvas: HTMLCanvasElement, rows: number, onRe
   let palette: SculptureColours = { fg: [0.94, 0.94, 0.92], accent: [1, 0.35, 0.21], bg: [0.05, 0.05, 0.06], light: false };
   let lost = false;
   let carry = 0;
-  let presence = 0;
   let time = 0;
   let pull = 0;
   let bursts: Array<{ x: number; y: number }> = [];
-  const light = (() => {
-    const l = [-0.55, 0.62, 0.56];
-    const n = Math.hypot(l[0], l[1], l[2]);
-    return l.map((value) => value / n) as [number, number, number];
-  })();
   const onLost = (event: Event) => {
     event.preventDefault();
     lost = true;
@@ -628,14 +666,16 @@ export function createGpuSculpture(canvas: HTMLCanvasElement, rows: number, onRe
       gl.uniform1i(program.uniform(name), index);
     });
     gl.uniform1i(program.uniform("uWidth"), WIDTH);
+    gl.activeTexture(gl.TEXTURE0 + 11);
+    gl.bindTexture(gl.TEXTURE_2D, ribbon);
+    gl.uniform1i(program.uniform("uRibbon"), 11);
     gl.uniform1f(program.uniform("uTime"), time);
-    gl.uniform4f(program.uniform("uRipple"), Math.cos(time * 2.25), Math.sin(time * 2.25), Math.cos(time * 1.55), Math.sin(time * 1.55));
     gl.uniform2f(program.uniform("uCentre"), frame.centreX, frame.centreY);
     gl.uniform1f(program.uniform("uUnit"), frame.unit);
     gl.uniform4f(program.uniform("uTurn"), Math.cos(frame.yaw), Math.sin(frame.yaw), Math.cos(frame.pitch), Math.sin(frame.pitch));
     gl.uniform1f(program.uniform("uScatter"), scatter);
     gl.uniform1f(program.uniform("uGather"), gather);
-    gl.uniform2fv(program.uniform("uQuad"), frame.quad && gather > 0 ? frame.quad : [0, 0, 0, 0, 0, 0, 0, 0]);
+    if (frame.quad && gather > 0) gl.uniform3fv(program.uniform("uQuad"), frame.quad);
   };
   const bindState = (program: Program, index: number) => {
     gl.activeTexture(gl.TEXTURE8);
@@ -659,10 +699,10 @@ export function createGpuSculpture(canvas: HTMLCanvasElement, rows: number, onRe
     gl.clear(gl.COLOR_BUFFER_BIT);
     if (!ready) return;
 
-    const elapsed = frame.elapsed;
-    time += elapsed;
-    // Gathers in once the form is built; a still frame (paused) shows it whole.
-    presence = frame.delta === 0 && elapsed === 0 ? 1 : Math.min(1, presence + elapsed / 1.6);
+    time += frame.delta;
+    gl.activeTexture(gl.TEXTURE0 + 11);
+    gl.bindTexture(gl.TEXTURE_2D, ribbon);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, STEPS, STRANDS, gl.RGBA, gl.FLOAT, cloth.sample(time, frame));
 
     // Fixed steps, so the stir feels the same at any frame rate.
     carry += frame.delta;
@@ -686,7 +726,7 @@ export function createGpuSculpture(canvas: HTMLCanvasElement, rows: number, onRe
     pull *= frame.pointerIn;
     const unit = frame.unit;
     const gather = frame.quad ? frame.gather : 0;
-    const scatter = Math.max(frame.scatter, 1 - presence);
+    const scatter = frame.scatter;
 
     // ---- Simulate ----
     gl.disable(gl.BLEND);
@@ -709,7 +749,7 @@ export function createGpuSculpture(canvas: HTMLCanvasElement, rows: number, onRe
       gl.uniform1f(sim.uniform("uCalmRate"), Math.exp(-STEP * 0.95));
       gl.uniform1f(sim.uniform("uHomeReach"), unit * 0.35);
       gl.uniform1f(sim.uniform("uPaleRate"), Math.min(1, STEP * 7));
-      gl.uniform1f(sim.uniform("uBurstReach"), unit * 1.6);
+      gl.uniform1f(sim.uniform("uBurstReach"), unit * 1.13);
       gl.uniform1i(sim.uniform("uCount"), count);
       // A click applies once, in the first step of the frame.
       const now = step === 0 ? bursts.slice(0, 4) : [];
@@ -728,40 +768,47 @@ export function createGpuSculpture(canvas: HTMLCanvasElement, rows: number, onRe
     gl.clearBufferfv(gl.COLOR, 0, [0, 0, 0, 0]);
     gl.clearBufferfv(gl.COLOR, 1, [0, 0, 0, 0]);
     gl.clearBufferfv(gl.DEPTH, 0, [1]);
-    const toward = (amount: number) => palette.fg.map((value, index) => value + (palette.bg[index] - value) * amount) as [number, number, number];
-    const icy: [number, number, number] = palette.light ? [0.93, 0.97, 1] : [0.86, 0.94, 1];
 
-    // The skeleton: faint at rest, brighter where the spheres have been carried off it.
-    const wire = (1 - scatter) * (1 - gather);
-    if (wire > 0.02 && lineCount) {
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      applyHome(lines, frame, gather, scatter);
-      bindState(lines, read);
-      gl.uniform2f(lines.uniform("uView"), width, height);
-      gl.uniform1f(lines.uniform("uWire"), wire);
-      gl.uniform3fv(lines.uniform("uLine"), palette.fg);
-      gl.bindVertexArray(lineVao);
-      gl.drawArrays(gl.LINES, 0, lineCount);
-      gl.disable(gl.BLEND);
+    if (frame.image && frame.image !== image) {
+      gl.activeTexture(gl.TEXTURE0 + 13);
+      gl.bindTexture(gl.TEXTURE_2D, imageTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, gl.RGBA, gl.UNSIGNED_BYTE, frame.image);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      image = frame.image;
+    }
+    gl.bindVertexArray(emptyVao);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    if (gather < 1 || frame.image) {
+      applyHome(sheet, frame, gather, scatter);
+      sample(sheet, "uImage", 13, imageTex);
+      gl.uniform1f(sheet.uniform("uHasImage"), frame.image ? 1 : 0);
+      gl.uniform1f(sheet.uniform("uGlow"), palette.light ? 0 : 0.39);
+      gl.uniform3fv(sheet.uniform("uSteel"), palette.light ? [0.23, 0.27, 0.32] : [0.52, 0.61, 0.74]);
+      gl.uniform2f(sheet.uniform("uView"), width, height);
+      gl.uniform3fv(sheet.uniform("uInk"), palette.fg);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, STRIP * (STRANDS - 1));
     }
 
-    // The spheres.
+    // Crossfade on the surface itself. Point size alone cannot fade the
+    // smallest dots because WebGL clamps them to at least one pixel.
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
     gl.depthMask(true);
     applyHome(points, frame, gather, scatter);
     bindState(points, read);
+    sample(points, "uImage", 13, imageTex);
+    gl.uniform1f(points.uniform("uHasImage"), frame.image ? 1 : 0);
     gl.uniform2f(points.uniform("uView"), width, height);
     gl.uniform1f(points.uniform("uRatio"), ratio);
     gl.uniform1f(points.uniform("uVanish"), frame.vanish);
-    gl.uniform3fv(points.uniform("uLight"), light);
-    gl.uniform3f(points.uniform("uBase"), ...(palette.light ? toward(0.66) : toward(0.3)));
-    gl.uniform3f(points.uniform("uPale"), ...icy);
+    gl.uniform3fv(points.uniform("uBase"), palette.light ? [0.25, 0.28, 0.32] : [0.66, 0.7, 0.76]);
+    gl.uniform3fv(points.uniform("uPale"), palette.fg);
     gl.uniform3fv(points.uniform("uBg"), palette.bg);
-    gl.uniform1f(points.uniform("uGlow"), palette.light ? 0.3 : 0.5);
-    gl.bindVertexArray(emptyVao);
-    gl.drawArrays(gl.POINTS, 0, count);
+    gl.uniform1f(points.uniform("uGlow"), palette.light ? 0 : 0.28);
+    if (frame.vanish < 1) gl.drawArrays(gl.POINTS, 0, count);
+    gl.disable(gl.BLEND);
     gl.disable(gl.DEPTH_TEST);
 
     // ---- Bloom: blur the glow at half size, then wider at a quarter ----
@@ -806,6 +853,7 @@ export function createGpuSculpture(canvas: HTMLCanvasElement, rows: number, onRe
     },
     /** Splashes the spheres near a point. */
     burst(x: number, y: number) {
+      cloth.pulse(x);
       bursts.push({ x, y });
     },
     render,
@@ -817,9 +865,7 @@ export function createGpuSculpture(canvas: HTMLCanvasElement, rows: number, onRe
       textures.forEach((made) => gl.deleteTexture(made));
       framebuffers.forEach((fb) => gl.deleteFramebuffer(fb));
       if (depthBuffer) gl.deleteRenderbuffer(depthBuffer);
-      gl.deleteBuffer(lineBuffer);
       gl.deleteVertexArray(emptyVao);
-      gl.deleteVertexArray(lineVao);
       programs.forEach((entry) => gl.deleteProgram(entry.program));
     },
   };

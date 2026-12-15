@@ -3,11 +3,10 @@ import { Fragment } from "react";
 import { ContactForm } from "./contact-form";
 import { links, projects, tools } from "./content";
 import { Experience } from "./components/experience";
-import { FootMark, HeroName } from "./components/hero-name";
+import { FootMark, HeroName, NameLine } from "./components/hero-name";
 import { HeroScene, type HeroSlide } from "./components/hero-scene";
 import { LocalTime } from "./components/local-time";
 import { Motion } from "./components/motion";
-import { ScrollLine } from "./components/scroll-line";
 import { SiteHeader } from "./components/site-header";
 import { Words } from "./components/words";
 import { Work } from "./components/work";
@@ -24,7 +23,7 @@ export default function Home() {
   return (
     <>
       <div className="curtain" aria-hidden="true">
-        <span className="mono">Khushpreet Singh</span>
+        <span className="name"><NameLine /></span>
         <span className="mono">Portfolio — {year}</span>
         <span className="curtain-count" />
       </div>
@@ -32,7 +31,6 @@ export default function Home() {
       <SiteHeader />
 
       <main id="top">
-        <ScrollLine />
         <section className="hero wrap" aria-labelledby="hero-name">
           <div className="hero-meta mono" data-intro>
             <span>SDE II at Zyvka HR Tech</span>
