@@ -7,6 +7,7 @@ import { Pause, Play } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createSculpture, type Sculpture } from "./particle-sculpture";
 import { createGpuSculpture, gpuSculptureSupported } from "./particle-sculpture-gpu";
+import { createThreadTrace } from "./sculpture-forms";
 import { sampleProject } from "./sculpture-samples";
 import { useReducedMotion } from "./use-reduced-motion";
 
@@ -43,6 +44,7 @@ function rgb(value: string) {
 /** A single surface opens under the title and folds into the first project. */
 export function HeroScene({ slides, children }: { slides: HeroSlide[]; children: ReactNode }) {
   const sphereField = useRef<HTMLCanvasElement>(null);
+  const threads = useRef<SVGSVGElement>(null);
   const scene = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
   const space = useRef<HTMLDivElement>(null);
@@ -53,13 +55,15 @@ export function HeroScene({ slides, children }: { slides: HeroSlide[]; children:
 
   useEffect(() => {
     const dots = sphereField.current;
+    const overlay = threads.current;
     const root = scene.current;
     const frameBox = stage.current;
     const object = space.current;
-    if (!dots || !root || !frameBox || !object) return;
+    if (!dots || !overlay || !root || !frameBox || !object) return;
 
     const html = document.documentElement;
     const hero = dots.parentElement ?? dots;
+    const trace = createThreadTrace(overlay);
     let image: ImageData | null = null;
     let launch = html.classList.contains("is-ready") || window.scrollY > 0 ? 1 : 0;
     let follow = 0;
@@ -124,18 +128,24 @@ export function HeroScene({ slides, children }: { slides: HeroSlide[]; children:
       return landing;
     };
 
-    // Let the cloth span the viewport while its crests stay between the name and the links.
-    const place = () => {
+    // Open along the centre line of the loader, then frame the title between the folds.
+    const place = (opening = 1) => {
       const area = root.getBoundingClientRect();
       const rect = dots.getBoundingClientRect();
       const fold = smooth(0, FLAT_SHEET, progress);
-      const unit = Math.min(area.height * 0.198, width * 0.172) * (1 - 0.23 * fold);
+      const wide = smooth(1.4, 3.5, width / Math.max(1, area.height));
+      const scale = Math.min(area.height * mix(0.265, 0.32, wide), width * 0.21);
+      const rise = smooth(0, 0.9, opening);
+      const unit = scale * (1 - 0.49 * fold) * mix(0.2, 1, smooth(0, 0.6, opening));
       const extent = mix(0.57, width <= 1020 ? 0.36 : 0.275, fold);
+      const baseline = area.top - rect.top + follow;
+      const rest = baseline + area.height * mix(mix(0.4, 0.12, wide), 0.51, fold);
       return {
+        trace,
         unit,
         span: width * extent / Math.max(1, unit),
         centreX: area.left + area.width / 2 - rect.left,
-        centreY: area.top + area.height * 0.51 - rect.top + follow,
+        centreY: mix(window.innerHeight / 2, rest, rise),
       };
     };
 
@@ -246,10 +256,11 @@ export function HeroScene({ slides, children }: { slides: HeroSlide[]; children:
       // Stay on the same GSAP tick as the type. Scrolling can finish the
       // entrance early, but reversing the scroll never rewinds the loader.
       if (launch < 1 && html.classList.contains("is-ready")) {
-        launch = Math.max(clamp(launch + delta / 1.38), smooth(0, 0.12, progress));
+        launch = Math.max(launch, Number(dots.dataset.opening ?? 1), smooth(0, 0.12, progress));
       }
-      dots.style.transform = progress < HANDOFF_END ? `translateY(${follow.toFixed(2)}px)` : "";
-      dots.style.opacity = String((1 - fade) * smooth(0.32, 0.76, launch));
+      dots.style.transform = overlay.style.transform = progress < HANDOFF_END ? `translateY(${follow.toFixed(2)}px)` : "";
+      dots.style.opacity = String((1 - fade) * smooth(0.04, 0.58, launch));
+      overlay.style.opacity = String(1 - smooth(0, 0.22, gather));
       root.style.setProperty("--rz", `${turn.toFixed(3)}deg`);
       root.style.setProperty("--rx", `${tilt.toFixed(3)}deg`);
       root.style.setProperty("--tx", `${shiftX.toFixed(2)}px`);
@@ -273,10 +284,10 @@ export function HeroScene({ slides, children }: { slides: HeroSlide[]; children:
       if (inView && advance && progress < HANDOFF_END) {
         if (sculpture) {
           sculpture.render({
-            ...place(),
+            ...place(launch),
             launch, image,
-            yaw: Math.sin(clock * 0.29) * 0.065 + leanX * 0.135,
-            pitch: leanY * 0.14 + Math.sin(clock * 0.42) * 0.08 - 0.34 * gather,
+            yaw: (Math.sin(clock * 0.29) * 0.065 + leanX * 0.135) * launch,
+            pitch: (leanY * 0.14 + Math.sin(clock * 0.42) * 0.08) * launch - 0.34 * gather,
             delta,
             elapsed,
             scatter: smooth(0.1, 0.9, drift),
@@ -294,6 +305,8 @@ export function HeroScene({ slides, children }: { slides: HeroSlide[]; children:
     const release = () => {
       dots.style.removeProperty("transform");
       dots.style.removeProperty("opacity");
+      overlay.style.removeProperty("transform");
+      overlay.style.removeProperty("opacity");
       delete dots.dataset.formed;
       landing?.classList.remove("is-landing");
       properties.forEach((name) => root.style.removeProperty(name));
@@ -416,6 +429,26 @@ export function HeroScene({ slides, children }: { slides: HeroSlide[]; children:
     <>
       {/* The sculpture resolves into the image underneath it. */}
       <canvas className="hero-spheres" ref={sphereField} aria-hidden="true" />
+      <svg className="hero-threads" ref={threads} aria-hidden="true">
+        <defs>
+          <radialGradient id="spark-glow">
+            <stop stopColor="var(--accent)" stopOpacity=".7" />
+            <stop offset=".28" stopColor="var(--accent)" stopOpacity=".28" />
+            <stop offset="1" stopColor="var(--accent)" stopOpacity="0" />
+          </radialGradient>
+          <linearGradient id="signal" gradientUnits="userSpaceOnUse">
+            <stop stopColor="var(--accent)" stopOpacity="0" />
+            <stop offset=".5" stopColor="var(--accent)" />
+            <stop offset="1" stopColor="var(--accent)" stopOpacity="0" />
+          </linearGradient>
+        </defs>
+        <path strokeWidth=".8" opacity=".3" />
+        <path strokeWidth="1.6" stroke="url(#signal)" />
+        <g visibility="hidden">
+          <circle className="halo" r="29" />
+          <circle className="spark" r="4" />
+        </g>
+      </svg>
       {children}
       <div className={`scene${paused ? " is-paused" : ""}`} ref={scene}>
         <div className="stage" ref={stage} role="img" aria-label="Silver threads ripple with the pointer and fold into the first project image on scroll.">

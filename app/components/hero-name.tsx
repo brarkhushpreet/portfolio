@@ -5,7 +5,7 @@ import { useProximityWeight } from "./use-proximity-weight";
 
 const WORDS = ["Khushpreet", "Singh"];
 
-/** The loader and heading share the same letter spacing and mobile line break. */
+/** The loader and heading share a single-line signature. */
 export function NameLine() {
   return (
     <span className="name-line" aria-hidden="true">

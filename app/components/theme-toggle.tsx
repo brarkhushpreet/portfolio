@@ -3,7 +3,7 @@
 import { Moon, Sun } from "lucide-react";
 import type { MouseEvent } from "react";
 
-const THEME_COLORS = { dark: "#0c0d0f", light: "#edece8" };
+const THEME_COLORS = { dark: "#0c0d0f", light: "#f5edda" };
 
 /** Fraction of an animation's duration at which a cubic-bezier easing reaches `progress` (0–1). */
 function timeForProgress(easing: string, progress: number) {

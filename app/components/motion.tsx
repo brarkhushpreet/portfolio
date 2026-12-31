@@ -20,8 +20,7 @@ const SNAP_TARGETS = ".project, #experience, #contact";
  *   data-scrub  words light up in step with the scroll position
  *   data-intro  hero elements that enter once the curtain lifts
  *
- * Initial (hidden) states are only ever set here, never in CSS. Under
- * prefers-reduced-motion nothing is hidden and native scrolling is kept.
+ * Under prefers-reduced-motion nothing is hidden and native scrolling is kept.
  */
 export function Motion() {
   useEffect(() => {
@@ -65,17 +64,18 @@ export function Motion() {
       } else {
         gsap.set("[data-intro]", { opacity: 0, y: 22 });
         gsap.set(".top > *", { opacity: 0, y: -14 });
-        const intro = gsap.timeline({ paused: true, defaults: { ease: "expo.out" } });
+        const canvas = document.querySelector<HTMLCanvasElement>(".hero-spheres");
+        const intro = gsap.timeline({ paused: true, defaults: { ease: "power3.out" } });
         intro
-          .to("[data-intro]", { opacity: 1, y: 0, duration: 0.95, stagger: 0.07, clearProps: "transform,opacity" }, 0.66)
-          .to(".top > *", { opacity: 1, y: 0, duration: 0.88, stagger: 0.05, clearProps: "transform,opacity" }, 0.6);
-        // The counter starts at first paint. Let it finish and give the
-        // renderer a chance to draw the wave while the curtain is opaque.
+          .to("[data-intro]", { opacity: 1, y: 0, duration: 0.75, stagger: 0.055, clearProps: "transform,opacity" }, 0.68)
+          .to(".top > *", { opacity: 1, y: 0, duration: 0.8, stagger: 0.04, clearProps: "transform,opacity" }, 0.55);
+        // CSS can start the counter before hydration. From the instant it
+        // lifts, a single timeline controls the counter, the name and the wave.
         const counter = document.querySelector(".curtain-count");
         const deadline = Math.max(performance.now() + 850, CURTAIN_MS + 550);
         const lift = () => {
           const counting = counter?.getAnimations().some(animation => animation.playState === "running");
-          if (performance.now() < deadline && window.scrollY < 1 && (counting || document.querySelector(".hero-spheres:not([data-formed])"))) {
+          if (performance.now() < deadline && window.scrollY < 1 && (counting || (canvas && !canvas.dataset.formed))) {
             curtain = window.setTimeout(lift, 24);
             return;
           }
@@ -86,11 +86,21 @@ export function Motion() {
           if (signature && title && window.scrollY < 1 && !root.classList.contains("is-ready")) {
             const start = signature.getBoundingClientRect();
             const end = title.getBoundingClientRect();
-            const scale = parseFloat(getComputedStyle(signature).fontSize) / parseFloat(getComputedStyle(title).fontSize);
+            const scale = start.height / end.height;
+            if (counter) {
+              intro.fromTo(counter, { visibility: "visible" }, {
+                yPercent: -35, opacity: 0, duration: 0.38, ease: "power2.inOut", clearProps: "visibility,transform,opacity",
+              }, 0);
+            }
+            if (canvas) {
+              intro.fromTo(canvas, { attr: { "data-opening": 0 } }, {
+                attr: { "data-opening": 1 }, duration: 1.42, ease: "none",
+              }, 0);
+            }
             intro.fromTo(title, {
               x: start.left - end.left, y: start.top - end.top, scale, transformOrigin: "0 0",
             }, {
-              x: 0, y: 0, scale: 1, duration: 1.02, ease: "power3.inOut", clearProps: "transform,transformOrigin",
+              x: 0, y: 0, scale: 1, duration: 1.22, ease: "sine.inOut", clearProps: "transform,transformOrigin",
             }, 0);
           }
           root.classList.add("is-ready");

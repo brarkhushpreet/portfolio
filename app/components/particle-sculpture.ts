@@ -14,8 +14,9 @@ export type SculptureFrame = {
   pitch: number;
   /** Horizontal half-extent of the wave, in sculpture units. */
   span: number;
-  /** Opening light passing over the fully formed surface. */
+  /** Progress of the opening, from a single thread to the full wave. */
   launch: number;
+  trace?: (points: Float32Array, frame: SculptureFrame, time: number) => void;
   image: ImageData | null;
   /** Seconds since the last frame, capped; 0 holds everything still. */
   delta: number;

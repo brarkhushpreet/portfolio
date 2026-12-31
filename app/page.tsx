@@ -24,7 +24,6 @@ export default function Home() {
     <>
       <div className="curtain" aria-hidden="true">
         <span className="name"><NameLine /></span>
-        <span className="mono">Portfolio — {year}</span>
         <span className="curtain-count" />
       </div>
       <Motion />
@@ -34,8 +33,7 @@ export default function Home() {
         <section className="hero wrap" aria-labelledby="hero-name">
           <div className="hero-meta mono" data-intro>
             <span>SDE II at Zyvka HR Tech</span>
-            <span>Sirsa, Haryana</span>
-            <LocalTime />
+            <span className="hero-location"><span>Sirsa, Haryana</span> <LocalTime /></span>
           </div>
           <HeroScene slides={slides}>
             <HeroName />
